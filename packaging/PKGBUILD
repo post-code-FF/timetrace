@@ -12,7 +12,7 @@ conflicts=('timetrace')
 install=timetrace.install
 options=('!strip' '!debug')
 source=("timetrace_${pkgver}_amd64.deb::https://github.com/post-code-FF/timetrace/releases/download/v${pkgver}/timetrace_${pkgver}_amd64.deb")
-sha256sums=('d35d83751a6a57fa68421eb5805ec4ea69f0f17f37497cbe2ebb65ec8e04365d')
+sha256sums=('c29309994ddd057d716a46d4b362765fcbde3e64a770199adb48d3dc0acd5303')
 
 package() {
     bsdtar -xf "$srcdir/data.tar.xz" -C "$pkgdir"
