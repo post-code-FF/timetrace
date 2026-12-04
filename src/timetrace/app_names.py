@@ -63,6 +63,24 @@ class AppNameResolver:
         return self._steam_icons.get(int(match.group(1)))
 
     def _resolve(self, resource_class: str, window_title: str | None) -> str:
+        if resource_class.startswith("macos:"):
+            identifier = resource_class.removeprefix("macos:")
+            if window_title:
+                return window_title
+            if sys.platform == "darwin":
+                from Foundation import NSBundle, NSURL
+                from timetrace.icons import macos_bundle_path
+
+                path = macos_bundle_path(identifier)
+                if path:
+                    bundle = NSBundle.bundleWithURL_(NSURL.fileURLWithPath_(path))
+                    if bundle:
+                        name = (bundle.objectForInfoDictionaryKey_("CFBundleDisplayName")
+                                or bundle.objectForInfoDictionaryKey_("CFBundleName"))
+                        if name:
+                            return str(name)
+                    return Path(path).stem
+            return identifier
         match = _STEAM_APP_RE.match(resource_class)
         if match:
             self._load()

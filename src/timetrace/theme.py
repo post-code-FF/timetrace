@@ -47,6 +47,12 @@ def _portal_value_to_abstract(portal_value: int) -> int:
 
 
 def _real_reader() -> int:
+    if sys.platform == "darwin":
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+
+        scheme = QGuiApplication.styleHints().colorScheme()
+        return {Qt.ColorScheme.Light: 0, Qt.ColorScheme.Dark: 1}.get(scheme, -1)
     if sys.platform == "win32":
         import winreg
         try:
@@ -74,6 +80,16 @@ def read_system_color_scheme(reader: Callable[[], int] | None = None) -> ColorSc
 
 
 def _real_subscriber(handler: Callable[[int], None]) -> Callable[[], None]:
+    if sys.platform == "darwin":
+        from PySide6.QtGui import QGuiApplication
+
+        signal = QGuiApplication.styleHints().colorSchemeChanged
+
+        def handle_change(_) -> None:
+            handler(_real_reader())
+
+        signal.connect(handle_change)
+        return lambda: signal.disconnect(handle_change)
     if sys.platform == "win32":
         from PySide6.QtCore import QTimer
         last = _real_reader()

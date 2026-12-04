@@ -1,3 +1,4 @@
+import plistlib
 import sys
 from pathlib import Path
 
@@ -31,7 +32,32 @@ def _set_windows_autostart(enabled: bool, exec_path: str | None) -> None:
                 pass
 
 
+def _macos_launch_agent() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / "org.timetrace.app.plist"
+
+
+def _set_macos_autostart(enabled: bool, exec_path: str | None) -> None:
+    path = _macos_launch_agent()
+    if not enabled:
+        path.unlink(missing_ok=True)
+        return
+    executable = Path(exec_path or sys.executable)
+    bundle = executable.parents[2]
+    if bundle.suffix == ".app":
+        arguments = ["/usr/bin/open", "-g", "-a", str(bundle), "--args", "--minimized"]
+    else:
+        arguments = [str(executable), "-m", "timetrace", "--minimized"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(plistlib.dumps({
+        "Label": path.stem,
+        "ProgramArguments": arguments,
+        "RunAtLoad": True,
+    }))
+
+
 def is_autostart_enabled(autostart_path: Path | None = None) -> bool:
+    if sys.platform == "darwin" and autostart_path is None:
+        return _macos_launch_agent().exists()
     if sys.platform == "win32" and autostart_path is None:
         return _windows_autostart_enabled()
     path = autostart_path or paths.autostart_file_path()
@@ -43,6 +69,9 @@ def set_autostart_enabled(
     autostart_path: Path | None = None,
     exec_path: str | None = None,
 ) -> None:
+    if sys.platform == "darwin" and autostart_path is None:
+        _set_macos_autostart(enabled, exec_path)
+        return
     if sys.platform == "win32" and autostart_path is None:
         _set_windows_autostart(enabled, exec_path)
         return

@@ -60,6 +60,8 @@ def platform_name() -> str:
             return platform.freedesktop_os_release().get("NAME", "Linux")
         except OSError:
             return "Linux"
+    if sys.platform == "darwin":
+        return "macOS"
     return platform.system()
 
 

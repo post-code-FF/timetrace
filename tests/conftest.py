@@ -7,7 +7,7 @@ import pytest
 
 
 def pytest_collection_modifyitems(config, items):
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return
     linux_only = pytest.mark.skip(reason="Linux-only desktop/package integration")
     for item in items:
@@ -32,3 +32,7 @@ def isolated_xdg_dirs(tmp_path, monkeypatch):
     # UI tests may toggle autostart. Never write the real user's settings.
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'xdg-config'))
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'xdg-data'))
+
+    if sys.platform == "darwin":
+        from timetrace import autostart
+        monkeypatch.setattr(autostart, "_macos_launch_agent", lambda: tmp_path / "org.timetrace.app.plist")

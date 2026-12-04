@@ -22,6 +22,18 @@ def resolve_icon(resource_class: str, icon_loader: Callable[[str], object] | Non
     if resource_class in _icon_cache:
         return _icon_cache[resource_class]
 
+    if sys.platform == "darwin" and resource_class.startswith("macos:") and icon_loader is None:
+        from PySide6.QtCore import QFileInfo
+        from PySide6.QtWidgets import QFileIconProvider
+
+        path = macos_bundle_path(resource_class.removeprefix("macos:"))
+        if path:
+            icon = QFileIconProvider().icon(QFileInfo(path))
+            if not icon.pixmap(24, 24).isNull():
+                _icon_cache[resource_class] = icon
+                return icon
+        return fallback_icon()
+
     loader = icon_loader or _real_icon_loader
     from timetrace.app_names import steam_icon_name
 
@@ -34,6 +46,15 @@ def resolve_icon(resource_class: str, icon_loader: Callable[[str], object] | Non
         icon = fallback_icon()
     _icon_cache[resource_class] = icon
     return icon
+
+
+def macos_bundle_path(identifier: str) -> str | None:
+    from AppKit import NSWorkspace
+
+    if Path(identifier).is_absolute():
+        return identifier if Path(identifier).is_dir() else None
+    url = NSWorkspace.sharedWorkspace().URLForApplicationWithBundleIdentifier_(identifier)
+    return str(url.path()) if url else None
 
 
 def _real_icon_loader(icon_name: str):

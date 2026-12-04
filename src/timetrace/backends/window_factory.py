@@ -2,7 +2,7 @@ import logging
 import sys
 
 from timetrace.backends.window_base import ActiveWindowBackend, NullActiveWindowBackend
-if sys.platform != "win32":
+if sys.platform.startswith("linux"):
     from timetrace.backends.session_gnome import GnomeSessionBackend
     from timetrace.backends.window_kwin import KWinScriptActiveWindowBackend
     from timetrace.backends.window_x11 import X11EwmhActiveWindowBackend
@@ -27,6 +27,9 @@ def kwin_available():
 
 
 def select_window_backend(desktop: DesktopEnv, session: SessionType) -> ActiveWindowBackend:
+    if sys.platform == "darwin":
+        from timetrace.backends.macos import MacOSActiveAppBackend
+        return MacOSActiveAppBackend()
     if sys.platform == "win32":
         from timetrace.backends.window_windows import WindowsActiveWindowBackend
         try:

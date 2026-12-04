@@ -23,8 +23,10 @@ def _make_single_instance_adaptor(on_raise):
 
 
 def build_app(argv: list[str]):
-    from PySide6.QtCore import QTimer
-    if sys.platform != "win32":
+    from PySide6.QtCore import QLockFile, Qt, QTimer
+    is_macos = sys.platform == "darwin"
+    is_windows = sys.platform == "win32"
+    if not (is_macos or is_windows):
         from PySide6.QtDBus import QDBusConnection, QDBusInterface
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -49,23 +51,31 @@ def build_app(argv: list[str]):
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     app = QApplication.instance() or QApplication(argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setDesktopFileName("timetrace")
+    if is_macos:
+        app.setApplicationName("TimeTrace")
+    else:
+        app.setDesktopFileName("timetrace")
     app.setWindowIcon(app_icon())
 
-    if sys.platform == "win32":
+    lock = None
+    single_instance = None
+    if is_macos:
+        data_dir = paths.data_dir()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(data_dir / "TimeTrace.lock"))
+        lock.setStaleLockTime(0)
+        is_primary_instance = lock.tryLock(0)
+    elif is_windows:
         from timetrace.single_instance_windows import WindowsSingleInstance
         single_instance = WindowsSingleInstance()
         is_primary_instance = single_instance.acquire(lambda: None)
-        bus = None
     else:
-        single_instance = None
         bus = QDBusConnection.sessionBus()
         is_primary_instance = not bus.isConnected() or bus.registerService("org.timetrace.App")
     if not is_primary_instance:
-        if sys.platform == "win32":
-            return app, None, None, None, None
-        iface = QDBusInterface("org.timetrace.App", "/App", "", bus)
-        iface.call("Raise")
+        if not (is_windows or is_macos):
+            iface = QDBusInterface("org.timetrace.App", "/App", "", bus)
+            iface.call("Raise")
         return app, None, None, None, None
 
     config = load_config(paths.config_file_path())
@@ -92,7 +102,10 @@ def build_app(argv: list[str]):
     idle_backend = select_idle_backend(desktop, session)
     window_backend = select_window_backend(desktop, session)
     try:
-        if sys.platform == "win32":
+        if is_macos:
+            from timetrace.backends.macos import MacOSSleepMonitor
+            sleep_backend = MacOSSleepMonitor()
+        elif is_windows:
             from timetrace.backends.sleep_windows import WindowsSleepMonitor
             sleep_backend = WindowsSleepMonitor()
         else:
@@ -135,20 +148,27 @@ def build_app(argv: list[str]):
             config_path=paths.config_file_path(),
             on_idle_threshold_changed=coordinator.update_idle_threshold,
             on_theme_changed=set_theme,
-            exec_path=sys.executable if sys.platform == "win32" else "timetrace",
+            exec_path=sys.executable if is_windows or is_macos else "timetrace",
         )
         dialog.exec()
         config = load_config(paths.config_file_path())
 
     window.settingsRequested.connect(open_settings)
 
-    if sys.platform == "win32":
+    if is_windows:
         def raise_window():
             window.show()
             window.raise_()
             window.activateWindow()
         single_instance.acquire(raise_window)
         window._single_instance = single_instance
+    elif is_macos:
+        def reopen_window(state) -> None:
+            if state == Qt.ApplicationState.ApplicationActive and not window.isVisible():
+                window.show()
+                window.raise_()
+
+        app.applicationStateChanged.connect(reopen_window)
     else:
         raise_adaptor = _make_single_instance_adaptor(
             lambda: (window.show(), window.raise_(), window.activateWindow())
@@ -171,6 +191,9 @@ def build_app(argv: list[str]):
         store.close()
         if single_instance is not None:
             single_instance.release()
+        if lock is not None:
+            app.applicationStateChanged.disconnect(reopen_window)
+            lock.unlock()
 
     def quit_app() -> None:
         cleanup()

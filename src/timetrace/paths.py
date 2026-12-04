@@ -16,6 +16,8 @@ def config_dir(env: Mapping[str, str] | None = None) -> Path:
     if IS_WINDOWS and env is None:
         base = e.get("APPDATA") or str(Path(e.get("USERPROFILE", str(Path.home()))) / "AppData" / "Roaming")
         return Path(base) / "TimeTrace"
+    if sys.platform == "darwin" and env is None and not e.get("XDG_CONFIG_HOME"):
+        return Path(e["HOME"]) / "Library" / "Application Support" / "TimeTrace"
     base = e.get("XDG_CONFIG_HOME") or str(Path(e["HOME"]) / ".config")
     return Path(base) / APP_SLUG
 
@@ -25,6 +27,8 @@ def data_dir(env: Mapping[str, str] | None = None) -> Path:
     if IS_WINDOWS and env is None:
         base = e.get("LOCALAPPDATA") or str(Path(e.get("USERPROFILE", str(Path.home()))) / "AppData" / "Local")
         return Path(base) / "TimeTrace"
+    if sys.platform == "darwin" and env is None and not e.get("XDG_DATA_HOME"):
+        return Path(e["HOME"]) / "Library" / "Application Support" / "TimeTrace"
     base = e.get("XDG_DATA_HOME") or str(Path(e["HOME"]) / ".local" / "share")
     return Path(base) / APP_SLUG
 
