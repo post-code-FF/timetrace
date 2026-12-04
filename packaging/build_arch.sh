@@ -7,7 +7,7 @@ mkdir -p "$BUILD_DIR"
 cp "$SCRIPT_DIR/PKGBUILD" "$BUILD_DIR/PKGBUILD"
 cp "$SCRIPT_DIR/timetrace.install" "$BUILD_DIR/timetrace.install"
 checksum=$(cat "$SCRIPT_DIR/out/deb.sha256")
-sed -i "s/^sha256sums=.*/sha256sums=('$checksum')/" "$BUILD_DIR/PKGBUILD"
+sed -i -e "s/^pkgver=.*/pkgver=$VERSION/" -e "s/^sha256sums=.*/sha256sums=('$checksum')/" "$BUILD_DIR/PKGBUILD"
 cp "$SCRIPT_DIR/out/timetrace_${VERSION}_amd64.deb" "$BUILD_DIR/"
 if command -v makepkg >/dev/null && command -v fakeroot >/dev/null; then
     (cd "$BUILD_DIR" && makepkg --nodeps --noconfirm --cleanbuild --force)

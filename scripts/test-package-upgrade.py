@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from timetrace import __version__
 from timetrace.package_restart import discover_instances, read_process
 
 kind=sys.argv[1]
@@ -77,7 +78,7 @@ try:
         accounts.append((account,env,database,process))
     time.sleep(1.5)  # allow old app's first database checkpoint
     install(new)
-    assert subprocess.check_output(['/usr/bin/timetrace','--version'],text=True).strip()=='timetrace 0.1.8'
+    assert subprocess.check_output(['/usr/bin/timetrace','--version'],text=True).strip()==f'timetrace {__version__}'
     for account,env,database,old_process in accounts:
         def replacement():
             found=[p for p in instances() if p.uid==account.pw_uid]
@@ -107,7 +108,7 @@ try:
             'arch':['pacman','-R','--noconfirm','timetrace-git']}
     subprocess.run(remove[kind],check=True)
     install(new)
-    assert not instances(), 'fresh 0.1.8 install launched an app'
+    assert not instances(), 'fresh install of the new version launched an app'
     print(f'PASS {kind}: reinstall while closed and fresh install stay closed',flush=True)
 finally:
     for process in instances():

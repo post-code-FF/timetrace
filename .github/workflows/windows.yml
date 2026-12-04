@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
@@ -35,11 +35,6 @@ jobs:
       - name: Check executable is x64
         run: |
           .venv\Scripts\python.exe -c "import os, pefile; pe=pefile.PE('packaging/out/TimeTrace.exe',fast_load=True); assert pe.FILE_HEADER.Machine==0x8664,'not x64'; print('exe size', os.path.getsize('packaging/out/TimeTrace.exe'))"
-      - name: Merge SHA256SUMS (keep Linux checksums, refresh exe)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .venv\Scripts\python.exe -c "import hashlib, subprocess; subprocess.run(['gh','release','download','v0.1.8','-p','SHA256SUMS','-O','old_sums'],check=True); lines=[l for l in open('old_sums',encoding='ascii') if 'TimeTrace.exe' not in l]; d=hashlib.sha256(open('packaging/out/TimeTrace.exe','rb').read()).hexdigest(); lines.append(f'{d}  TimeTrace.exe\n'); open('packaging/out/SHA256SUMS','w',encoding='ascii').write(''.join(lines))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: TimeTrace-windows-x64
@@ -47,7 +42,3 @@ jobs:
             packaging/out/TimeTrace.exe
             packaging/out/SHA256SUMS
           if-no-files-found: error
-      - name: Update release assets (same version v0.1.8)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload v0.1.8 packaging/out/TimeTrace.exe packaging/out/SHA256SUMS --clobber

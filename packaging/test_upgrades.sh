@@ -5,9 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BASELINE_DIR="${TIMETRACE_UPGRADE_BASELINE_DIR:-$SCRIPT_DIR/upgrade-baseline}"
 mkdir -p "$BASELINE_DIR"
-for name in timetrace_0.1.7_amd64.deb timetrace-0.1.7-1.x86_64.rpm timetrace-git-0.1.7-1-x86_64.pkg.tar.zst; do
+for name in timetrace_0.1.8_amd64.deb timetrace-0.1.8-1.x86_64.rpm timetrace-git-0.1.8-1-x86_64.pkg.tar.zst; do
     if [ ! -f "$BASELINE_DIR/$name" ]; then
-        curl --fail --location --retry 2 -o "$BASELINE_DIR/$name" "https://github.com/post-code-FF/timetrace/releases/download/v0.1.7/$name"
+        curl --fail --location --retry 2 -o "$BASELINE_DIR/$name" "https://github.com/post-code-FF/timetrace/releases/download/v0.1.8/$name"
     fi
 done
 mounts=(-v "$ROOT_DIR:/source:ro" -v "$BASELINE_DIR:/old-packages:ro" -v "$SCRIPT_DIR/out:/new-packages:ro")
