@@ -229,19 +229,32 @@ final class HubServer implements Closeable {
             throws Exception {
         JSONObject cursors = request.getJSONObject("cursors");
         if (cursors.length() > MAX_DEVICES + 1) throw new JSONException("Too many cursor owners");
-        frames.send(message("ready").put("cursors", database.cursors(owner)));
+        JSONObject iconCursors = request.optJSONObject("icon_cursors");
+        String revision = status.optString("icon_revision");
+        boolean wantsIcons = iconCursors != null && HubDatabase.validIconRevision(revision)
+                && !revision.equals(database.iconRevision(owner));
+        frames.send(message("ready").put("cursors", database.cursors(owner)).put("send_icons", wantsIcons));
+        JSONObject batch = frames.receive();
+        if (wantsIcons && "icons".equals(batch.getString("type"))) {
+            status.put("icons", batch.optJSONObject("icons"));
+            batch = frames.receive();
+        }
         for (int i = 0; ; i++) {
-            JSONObject batch = frames.receive();
             if ("end".equals(batch.getString("type"))) break;
             if (i >= 2 * BATCHES_PER_STREAM || !"batch".equals(batch.getString("type"))) {
                 throw new JSONException("Invalid upload");
             }
             database.apply(owner, batch.getString("kind"), batch.getJSONArray("rows"));
+            batch = frames.receive();
         }
         database.update(status, token);
         for (JSONObject device : database.devices()) {
             String id = device.getString("id");
             if (id.equals(owner)) continue;
+            if (iconCursors != null && !database.iconRevision(id).equals(iconCursors.optString(id))) {
+                JSONObject icons = database.icons(id);
+                if (icons != null) device.put("icons", icons);
+            }
             frames.send(message("device").put("device", device));
             JSONObject cursorByKind = cursors.optJSONObject(id);
             for (String kind : HubDatabase.streams()) {

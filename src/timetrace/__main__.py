@@ -36,6 +36,7 @@ def build_app(argv: list[str]):
     from timetrace.db import Store
     from timetrace.env_detect import detect_desktop_environment, detect_session_type
     from timetrace.icons import app_icon
+    from timetrace.sync.app_icons import LocalIconCollector
     from timetrace.sync.network import DesktopSync
     from timetrace.sync.storage import SyncStore
     from timetrace.tracking.coordinator import TrackingCoordinator
@@ -194,6 +195,8 @@ def build_app(argv: list[str]):
 
     refresh_timer = QTimer()
     refresh_timer.timeout.connect(window.refresh)
+    icon_collector = LocalIconCollector(sync_store)
+    refresh_timer.timeout.connect(lambda: icon_collector.refresh())
     refresh_timer.start(5000)
 
     checkpoint_timer = QTimer()

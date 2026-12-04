@@ -31,7 +31,7 @@ def resolve_icon(resource_class: str, icon_loader: Callable[[str], object] | Non
         icon_name = steam_icon_name(resource_class)
     icon = loader(icon_name or resource_class.removesuffix(".desktop"))
     if icon_loader is None and icon.pixmap(24, 24).isNull():
-        icon = _fallback_icon()
+        icon = fallback_icon()
     _icon_cache[resource_class] = icon
     return icon
 
@@ -74,7 +74,7 @@ def _real_icon_loader(icon_name: str):
     return icon
 
 
-def _fallback_icon():
+def fallback_icon():
     from importlib import resources
     from PySide6.QtGui import QIcon
 

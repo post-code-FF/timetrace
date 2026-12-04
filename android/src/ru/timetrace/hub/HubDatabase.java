@@ -13,13 +13,18 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 final class HubDatabase extends SQLiteOpenHelper {
     private static final String[] STREAMS = {"p", "a"};
     static final int BATCH_SIZE = 256;
+    private static final int MAX_ICONS = 128;
+    private static final int ICON_ENCODED_SIZE = 24 * 24 * 4 * 4 / 3;
+    private static final Pattern REVISION = Pattern.compile("[0-9a-f]{64}");
+    private static final Pattern PIXELS = Pattern.compile("[A-Za-z0-9+/]{" + ICON_ENCODED_SIZE + "}");
 
     HubDatabase(Context context) {
-        super(context, "timetrace-lan.db", null, 1);
+        super(context, "timetrace-lan.db", null, 2);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -30,10 +35,46 @@ final class HubDatabase extends SQLiteOpenHelper {
                 + "start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, label TEXT NOT NULL, "
                 + "PRIMARY KEY (device, kind, id))");
         db.execSQL("CREATE INDEX history_by_end ON history(device, kind, end_ts)");
+        createIconTable(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int previous, int next) {
-        throw new IllegalStateException("Unsupported TimeTrace database version " + next);
+        if (previous == 1 && next == 2) {
+            createIconTable(db);
+        } else {
+            throw new IllegalStateException("Unsupported TimeTrace database version " + next);
+        }
+    }
+
+    private void createIconTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE icons (device TEXT PRIMARY KEY, catalog TEXT NOT NULL, revision TEXT NOT NULL)");
+    }
+
+    private void saveIcons(SQLiteDatabase db, String id, JSONObject status) throws JSONException {
+        JSONObject sent = status.optJSONObject("icons");
+        String revision = status.optString("icon_revision");
+        if (sent == null || sent.length() == 0 || sent.length() > MAX_ICONS
+                || !validIconRevision(revision)) return;
+        JSONObject catalog = new JSONObject();
+        JSONArray labels = sent.names();
+        for (int i = 0; i < labels.length(); i++) {
+            String label = labels.getString(i);
+            Object value = sent.get(label);
+            if (label.isEmpty() || label.codePointCount(0, label.length()) > 512 || !(value instanceof String)) {
+                continue;
+            }
+            String pixels = (String) value;
+            if (pixels.length() == ICON_ENCODED_SIZE && PIXELS.matcher(pixels).matches()) {
+                catalog.put(label, pixels);
+            }
+        }
+        if (catalog.length() == 0) return;
+        String serialized = catalog.toString();
+        ContentValues values = new ContentValues();
+        values.put("device", id);
+        values.put("catalog", serialized);
+        values.put("revision", revision);
+        db.replaceOrThrow("icons", null, values);
     }
 
     static boolean isDevice(String id) { return id.matches("[0-9a-f]{32}"); }
@@ -113,14 +154,21 @@ final class HubDatabase extends SQLiteOpenHelper {
         ContentValues values = deviceValues(status);
         values.put("id", status.getString("id"));
         values.put("token", token);
-        getWritableDatabase().replaceOrThrow("devices", null, values);
+        SQLiteDatabase db = getWritableDatabase();
+        db.replaceOrThrow("devices", null, values);
+        saveIcons(db, status.getString("id"), status);
     }
 
     void update(JSONObject status, String token) throws JSONException {
-        getWritableDatabase().update("devices", deviceValues(status),
+        String id = status.getString("id");
+        SQLiteDatabase db = getWritableDatabase();
+        int updated = db.update("devices", deviceValues(status),
                 "id=? AND token=? AND observed<=?", new String[]{
-                        status.getString("id"), token, Long.toString(status.getLong("observed"))
+                        id, token, Long.toString(status.getLong("observed"))
                 });
+        if (status.has("icons") && (updated != 0 || token.equals(token(id)))) {
+            saveIcons(db, id, status);
+        }
     }
 
     JSONObject cursors(String device) throws JSONException {
@@ -162,6 +210,24 @@ final class HubDatabase extends SQLiteOpenHelper {
             }
         }
         return devices;
+    }
+
+    static boolean validIconRevision(String revision) {
+        return REVISION.matcher(revision).matches();
+    }
+
+    String iconRevision(String device) {
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT revision FROM icons WHERE device=?", new String[]{device})) {
+            return rows.moveToFirst() ? rows.getString(0) : "";
+        }
+    }
+
+    JSONObject icons(String device) throws JSONException {
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT catalog FROM icons WHERE device=?", new String[]{device})) {
+            return rows.moveToFirst() ? new JSONObject(rows.getString(0)) : null;
+        }
     }
 
     JSONArray history(String device, String kind, long cursor) throws JSONException {

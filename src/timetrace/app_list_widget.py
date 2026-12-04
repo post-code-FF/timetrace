@@ -1,13 +1,14 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtGui import QBrush, QColor, QIcon
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from timetrace.app_names import display_name
 from timetrace.app_color import color_for_resource_class
 from timetrace.db import AppInterval
-from timetrace.icons import resolve_icon
+from timetrace.icons import fallback_icon, resolve_icon
+from timetrace.sync.app_icons import icon_from_pixels
 
 _HIGHLIGHT_COLOR = QColor(100, 150, 220, 90)
 
@@ -63,14 +64,23 @@ class AppListWidget(QWidget):
     def set_intervals(self, intervals: Sequence[AppInterval]) -> None:
         summaries = aggregate_app_durations(intervals)
         icon_keys: dict[str, str] = {}
+        remote_pixels: dict[str, bytes] = {}
         for interval in intervals:
             if interval.display_label is None:
                 name = display_name(interval.resource_class, interval.window_title)
                 icon_keys.setdefault(name, interval.resource_class)
+            elif interval.icon_pixels is not None:
+                remote_pixels.setdefault(interval.display_label, interval.icon_pixels)
         self._table.setRowCount(len(summaries))
         for row, summary in enumerate(summaries):
             key = icon_keys.get(summary.resource_class)
-            icon = resolve_icon(key) if key else QIcon()
+            pixels = remote_pixels.get(summary.resource_class)
+            if key:
+                icon = resolve_icon(key)
+            elif pixels:
+                icon = icon_from_pixels(pixels)
+            else:
+                icon = fallback_icon()
             name_item = QTableWidgetItem(icon, summary.resource_class)
             self._table.setItem(row, 0, name_item)
             self._table.setItem(row, 1, QTableWidgetItem(f"{summary.percent:.1f}%"))

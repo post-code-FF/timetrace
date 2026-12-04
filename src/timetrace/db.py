@@ -41,6 +41,7 @@ class AppInterval:
     start_ts: int
     end_ts: int | None
     display_label: str | None = None
+    icon_pixels: bytes | None = None
 
 
 def day_bounds_ts(day: date, tz: tzinfo) -> tuple[int, int]:

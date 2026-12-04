@@ -10,6 +10,7 @@ import sqlite3
 import ssl
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 from datetime import datetime, timedelta, timezone
@@ -22,12 +23,13 @@ from timetrace.sync.protocol import (
     ANNOUNCE, DISCOVER, MAX_DEVICES, PORT, TIMEOUT, VERSION, Frames, fingerprint,
     fingerprint_digits, normalize_code, validate_cursors,
 )
-from timetrace.sync.storage import BATCHES_PER_STREAM, SyncStore, validate_device
+from timetrace.sync.storage import BATCH_SIZE, BATCHES_PER_STREAM, SyncStore, validate_device
 
 LOG = logging.getLogger(__name__)
 NETWORK_ERRORS = (OSError, EOFError, ValueError, RecursionError, sqlite3.Error)
 END = {"type": "end"}
 SYNC_SECONDS = 12
+CATCHUP_ROUNDS = 8
 
 
 class IdentityMismatch(ValueError):
@@ -35,6 +37,10 @@ class IdentityMismatch(ValueError):
 
 
 class PairRequired(ValueError):
+    pass
+
+
+class UploadInterrupted(Exception):
     pass
 
 
@@ -302,10 +308,21 @@ class Hub:
     def _sync(self, frames, message, status) -> None:
         device = status["id"]
         cursors = validate_cursors(message.get("cursors"), by_device=True)
+        icon_cursors = message.get("icon_cursors")
+        if not isinstance(icon_cursors, dict):
+            icon_cursors = None
+        new_icons = status.get("icon_revision")
+        wants_icons = bool(
+            isinstance(new_icons, str) and re.fullmatch(r"[0-9a-f]{64}", new_icons)
+            and new_icons != self.store.icon_revision(device) and icon_cursors is not None
+        )
         first = self.store.cursors(device=device).get(device, {})
-        frames.send({"type": "ready", "cursors": first})
-        for _ in range(2 * BATCHES_PER_STREAM + 1):
+        frames.send({"type": "ready", "cursors": first, "send_icons": wants_icons})
+        batch = frames.receive()
+        if wants_icons and batch.get("type") == "icons":
+            status["icons"] = batch.get("icons")
             batch = frames.receive()
+        for _ in range(2 * BATCHES_PER_STREAM + 1):
             if batch.get("type") == "end":
                 break
             if batch.get("type") != "batch":
@@ -313,6 +330,7 @@ class Hub:
             if self._closed.is_set():
                 return
             self.store.apply_batch(device, batch.get("kind"), batch.get("rows"))
+            batch = frames.receive()
         else:
             raise ValueError("Too many batches")
         self.store.save_device(status)
@@ -324,6 +342,13 @@ class Hub:
             owner = source["id"]
             if owner == device:
                 continue
+            if owner == self.store.local.id:
+                # The local status snapshot already contains its icon revision.
+                if icon_cursors is None or icon_cursors.get(owner) == source["icon_revision"]:
+                    source.pop("icons")
+            elif icon_cursors is not None:
+                if self.store.icon_revision(owner) != icon_cursors.get(owner):
+                    source["icons"] = self.store.icons(owner)
             frames.send({"type": "device", "device": source})
             cursor = cursors.get(owner, {})
             batches = (self.store.local_batches(cursor) if owner == self.store.local.id
@@ -445,8 +470,10 @@ class DesktopSync:
         for endpoint in candidates:
             try:
                 with dial(endpoint, selector, exact=False) as (frames, digest):
+                    status = self.store.device_status()
+                    status.pop("icons")
                     frames.send({"type": "pair", "v": VERSION, "pin": pin, "token": token,
-                                 "device": self.store.device_status()})
+                                 "device": status})
                     if frames.receive().get("type") != "ok":
                         raise ValueError("Код не принят. Получите новый код на центре.")
                     with self._connection_lock:
@@ -459,66 +486,97 @@ class DesktopSync:
                 last_error = exc
         raise last_error
 
-    def _sync(self, link) -> None:
+    def _sync(self, link: dict) -> None:
+        # A first sync may start years before the day shown in the window.
+        # Continue from the committed cursors without waiting for the next timer.
+        for _ in range(CATCHUP_ROUNDS):
+            if self._stop.is_set() or not self._sync_round(link):
+                return
+            self._stop.wait(0.15)
+
+    def _sync_round(self, link: dict) -> bool:
         digest, token = link["fingerprint"], link["token"]
         endpoint = tuple(link["address"])
         try:
-            self.exchange(endpoint, digest, token)
-            return
+            return self._sync_endpoint(endpoint, digest, token)
         except (OSError, EOFError, IdentityMismatch):
             previous = json.dumps(link)
             for address in discover(digest, PORT, exact=True):
                 if address != endpoint:
                     try:
-                        self.exchange(address, digest, token)
+                        more = self._sync_endpoint(address, digest, token)
                     except (OSError, EOFError, IdentityMismatch):
                         continue
                     link["address"] = address
                     self.store.replace_setting("link", previous, json.dumps(link))
-                    return
+                    return more
             raise
 
-    def exchange(self, endpoint, digest, token) -> None:
+    def _sync_endpoint(self, endpoint, digest, token) -> bool:
+        try:
+            return self.exchange(endpoint, digest, token)
+        except UploadInterrupted as exc:
+            LOG.debug("TimeTrace upload interrupted; downloading available history: %s", exc)
+            return self.exchange(endpoint, digest, token, upload=False)
+
+    def exchange(self, endpoint, digest, token, *, upload: bool = True) -> bool:
         with dial(endpoint, digest, exact=True) as (frames, _):
             with self._connection_lock:
                 raw = self.store.setting("link")
                 if not raw or self._stop.is_set() or json.loads(raw)["token"] != token:
-                    return
+                    return False
                 self._connection = frames.socket
             try:
-                self._exchange(frames, digest, token)
+                return self._exchange(frames, digest, token, upload)
             finally:
                 with self._connection_lock:
                     self._connection = None
 
-    def _exchange(self, frames, digest, token) -> None:
-        frames.send({"type": "sync", "v": VERSION, "token": token,
-                     "device": self.store.device_status(), "cursors": self.store.cursors(hub=digest)})
+    def _exchange(self, frames, digest, token, upload: bool) -> bool:
+        status = self.store.device_status()
+        icons = status.pop("icons")
+        frames.send({"type": "sync", "v": VERSION, "token": token, "device": status,
+                     "cursors": self.store.cursors(hub=digest),
+                     "icon_cursors": self.store.icon_revisions(hub=digest)})
         reply = frames.receive()
         if reply.get("type") == "error" and reply.get("reason") == "unpaired":
             raise PairRequired("Отключите синхронизацию и подключите это устройство заново.")
         if reply.get("type") != "ready":
             raise ValueError("Invalid response")
         cursors = validate_cursors(reply.get("cursors"))
-        for batch in self.store.local_batches(cursors):
-            if self._stop.is_set():
-                return
-            frames.send({"type": "batch", **batch})
-        frames.send(END)
+        outgoing = Counter()
+        try:
+            if upload and icons and reply.get("send_icons") is True:
+                frames.send({"type": "icons", "icons": icons})
+            for batch in self.store.local_batches(cursors) if upload else ():
+                if self._stop.is_set():
+                    return False
+                outgoing[batch["kind"]] += len(batch["rows"])
+                frames.send({"type": "batch", **batch})
+            frames.send(END)
+            part = frames.receive()
+        except (OSError, EOFError) as exc:
+            if outgoing and not self._stop.is_set():
+                raise UploadInterrupted(str(exc)) from exc
+            raise
         owner = None
+        incoming = Counter()
         for _ in range((MAX_DEVICES + 1) * (2 * BATCHES_PER_STREAM + 1) + 1):
             if self._stop.is_set():
-                return
-            part = frames.receive()
+                return False
             kind = part.get("type")
             if kind == "end":
-                return
+                limit = BATCH_SIZE * BATCHES_PER_STREAM
+                return any(count >= limit for count in (*outgoing.values(), *incoming.values()))
             if kind == "device":
                 status = part.get("device")
                 self.store.save_device(status, hub=digest)
                 owner = status["id"]
             elif kind == "batch" and owner and owner == part.get("id"):
-                self.store.apply_batch(owner, part.get("kind"), part.get("rows"))
+                stream, rows = part.get("kind"), part.get("rows")
+                self.store.apply_batch(owner, stream, rows)
+                incoming[owner, stream] += len(rows)
             else:
                 raise ValueError("Invalid download")
+            part = frames.receive()
         raise ValueError("Too many history batches")

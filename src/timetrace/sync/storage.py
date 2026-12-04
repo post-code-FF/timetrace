@@ -1,5 +1,7 @@
 """Local identity, cursors and received history. The tracking tables stay local."""
+import base64
 import json
+import re
 import ntpath
 import platform
 import socket
@@ -8,12 +10,17 @@ import sys
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 from timetrace.app_names import display_name
 from timetrace.db import AppInterval, PresenceInterval
 
 BATCH_SIZE = 256
+ICON_SIZE = 24
+MAX_ICONS = 128
+ICON_ENCODED_SIZE = ICON_SIZE * ICON_SIZE * 4 * 4 // 3
+ICON_PATTERN = re.compile(r"[A-Za-z0-9+/]{" + str(ICON_ENCODED_SIZE) + r"}")
 BATCHES_PER_STREAM = 16
 TABLES = {"p": ("presence_intervals", "state"), "a": ("app_intervals", "resource_class")}
 SCHEMA = """
@@ -21,6 +28,9 @@ CREATE TABLE IF NOT EXISTS sync_settings (key TEXT PRIMARY KEY, value TEXT NOT N
 CREATE TABLE IF NOT EXISTS sync_devices (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, os TEXT NOT NULL,
     observed INTEGER NOT NULL, live TEXT NOT NULL, token_hash TEXT, hub TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_icons (
+    device TEXT PRIMARY KEY, catalog TEXT NOT NULL, revision TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sync_history (
     device TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL,
@@ -87,6 +97,17 @@ def validate_device(status) -> None:
         validate_rows(kind, [interval])
 
 
+def icon_catalog(value) -> dict[str, str]:
+    if not isinstance(value, dict) or len(value) > MAX_ICONS:
+        return {}
+    return {
+        label: pixels for label, pixels in value.items()
+        if isinstance(label, str) and 0 < len(label) <= 512
+        and isinstance(pixels, str) and len(pixels) == ICON_ENCODED_SIZE
+        and ICON_PATTERN.fullmatch(pixels)
+    }
+
+
 class SyncStore:
     def __init__(self, path: Path, *, name: str | None = None, os_name: str | None = None):
         self.path = Path(path)
@@ -129,6 +150,46 @@ class SyncStore:
                 "SELECT id, name, os FROM sync_devices ORDER BY name, os, id"
             )]
 
+    def icons(self, device: str) -> dict[str, str]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT catalog FROM sync_icons WHERE device=?", (device,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    @staticmethod
+    def _save_icons(conn, device: str, catalog: dict[str, str]) -> None:
+        serialized = json.dumps(catalog, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        revision = sha256(serialized.encode()).hexdigest()
+        conn.execute(
+            "INSERT INTO sync_icons VALUES (?, ?, ?) ON CONFLICT(device) DO UPDATE SET "
+            "catalog=excluded.catalog, revision=excluded.revision WHERE revision<>excluded.revision",
+            (device, serialized, revision),
+        )
+
+    def icon_revisions(self, *, hub: str | None = None) -> dict[str, str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT device, revision FROM sync_icons" if hub is None else
+                "SELECT device, revision FROM sync_icons JOIN sync_devices ON device=id WHERE hub=?",
+                () if hub is None else (hub,),
+            )
+            return dict(rows)
+
+    def icon_revision(self, device: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT revision FROM sync_icons WHERE device=?", (device,)).fetchone()
+        return row[0] if row else None
+
+    def save_local_icons(self, catalog: dict[str, str]) -> None:
+        with self._connect() as conn:
+            self._save_icons(conn, self.local.id, icon_catalog(catalog))
+
+    def recent_apps(self) -> list[str]:
+        with self._connect() as conn:
+            return [row[0] for row in conn.execute(
+                "SELECT resource_class FROM app_intervals GROUP BY resource_class "
+                "ORDER BY MAX(id) DESC LIMIT ?", (MAX_ICONS,)
+            )]
+
     def save_device(self, status: dict, token_hash: str | None = None, *, hub: str | None = None) -> None:
         validate_device(status)
         if status["id"] == self.local.id:
@@ -145,6 +206,8 @@ class SyncStore:
                 (status["id"], status["name"], status["os"], status["observed"],
                  json.dumps(status["live"]), token_hash, hub),
             )
+            if catalog := icon_catalog(status.get("icons")):
+                self._save_icons(conn, status["id"], catalog)
 
     def device_token(self, device: str) -> str | None:
         with self._connect() as conn:
@@ -166,7 +229,8 @@ class SyncStore:
         table, label_column = TABLES[kind]
         if live_at is None:
             selection = "id > ? AND end_ts IS NOT NULL"
-            end_column = "end_ts"
+            # Older versions could record a backwards interval after a clock change.
+            end_column = "MAX(start_ts, end_ts)"
             args = (cursor, BATCH_SIZE)
         else:
             selection = "end_ts IS NULL AND start_ts <= ?"
@@ -178,11 +242,11 @@ class SyncStore:
                 f"WHERE {selection} ORDER BY id LIMIT ?", args,
             ).fetchall()
         if kind == "a":
-            return [[row_id, start, end, self._app_label(label)] for row_id, start, end, label in rows]
+            return [[row_id, start, end, self.app_label(label)] for row_id, start, end, label in rows]
         return [list(row) for row in rows]
 
     @staticmethod
-    def _app_label(resource: str) -> str:
+    def app_label(resource: str) -> str:
         label = display_name(resource)
         if label == resource or label == resource.removesuffix(".exe"):
             label = ntpath.basename(label)
@@ -198,8 +262,14 @@ class SyncStore:
         for kind in TABLES:
             if rows := self._local_intervals(kind, 0, live_at=observed):
                 live[kind] = rows[0]
+        with self._connect() as conn:
+            icon = conn.execute(
+                "SELECT catalog, revision FROM sync_icons WHERE device=?", (self.local.id,)
+            ).fetchone()
         return {"id": self.local.id, "name": self.local.name, "os": self.local.os_name,
-                "observed": observed, "live": live}
+                "observed": observed, "live": live,
+                "icons": json.loads(icon[0]) if icon else {},
+                "icon_revision": icon[1] if icon else None}
 
     def _batches(self, cursors: dict, read):
         for kind in TABLES:
@@ -273,5 +343,9 @@ class SyncStore:
                 for row_id, a, b, label in self._intervals(device, "p", start, end)]
 
     def apps(self, device: str, start: int, end: int) -> list[AppInterval]:
-        return [AppInterval(row_id, label, None, a, b, label)
-                for row_id, a, b, label in self._intervals(device, "a", start, end)]
+        rows = self._intervals(device, "a", start, end)
+        icons = self.icons(device) if rows else {}
+        pixels = {label: base64.b64decode(icons[label]) for label in {row[3] for row in rows}
+                  if label in icons}
+        return [AppInterval(row_id, label, None, a, b, label, pixels.get(label))
+                for row_id, a, b, label in rows]
