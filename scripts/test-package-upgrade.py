@@ -23,7 +23,8 @@ new_dir=Path('/new-packages')
 patterns={'deb':'*.deb','rpm':'*.rpm','arch':'*.pkg.tar.zst'}
 
 def install(path):
-    commands={'deb':['dpkg','-i'], 'rpm':['rpm','-Uvh','--replacepkgs'],
+    # Fedora 45 requires an explicit override when rpm installs these unsigned test packages.
+    commands={'deb':['dpkg','-i'], 'rpm':['rpm','-Uvh','--replacepkgs','--nosignature'],
               'arch':['pacman','-U','--noconfirm']}
     subprocess.run([*commands[kind],str(path)],check=True)
 
