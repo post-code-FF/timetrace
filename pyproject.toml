@@ -28,7 +28,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"timetrace.assets" = ["icon.png", "application.svg"]
+"timetrace.assets" = ["icon.png", "application.svg", "macos-tray.svg"]
 "timetrace.assets.kwin_script" = ["metadata.json", "contents/code/main.js"]
 "timetrace.assets.gnome_extension" = ["metadata.json", "extension.js"]
 

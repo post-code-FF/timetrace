@@ -1,5 +1,8 @@
+import sys
+from importlib import resources
 from typing import Callable
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
 from timetrace.icons import app_icon
@@ -12,7 +15,12 @@ class TrayIcon(QSystemTrayIcon):
         super().__init__(parent)
         self._window = window
         self._on_quit_callback = on_quit
-        self.setIcon(app_icon())
+        if sys.platform == "darwin":
+            icon = QIcon(str(resources.files("timetrace.assets") / "macos-tray.svg"))
+            icon.setIsMask(True)
+        else:
+            icon = app_icon()
+        self.setIcon(icon)
         self.setToolTip("TimeTrace")
 
         menu = QMenu()
