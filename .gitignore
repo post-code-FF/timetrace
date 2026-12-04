@@ -23,3 +23,5 @@ packaging/pkgs/
 packaging/arch-build/
 
 /packaging/upgrade-baseline/
+
+/android/out/

@@ -1,0 +1,277 @@
+"""Local identity, cursors and received history. The tracking tables stay local."""
+import json
+import ntpath
+import platform
+import socket
+import sqlite3
+import sys
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from timetrace.app_names import display_name
+from timetrace.db import AppInterval, PresenceInterval
+
+BATCH_SIZE = 256
+BATCHES_PER_STREAM = 16
+TABLES = {"p": ("presence_intervals", "state"), "a": ("app_intervals", "resource_class")}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sync_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_devices (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, os TEXT NOT NULL,
+    observed INTEGER NOT NULL, live TEXT NOT NULL, token_hash TEXT, hub TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_history (
+    device TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL,
+    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, label TEXT NOT NULL,
+    PRIMARY KEY (device, kind, id)
+);
+CREATE INDEX IF NOT EXISTS sync_history_by_end ON sync_history(device, kind, end_ts);
+"""
+
+
+@dataclass(frozen=True)
+class Device:
+    id: str
+    name: str
+    os_name: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} · {self.os_name}"
+
+
+def platform_name() -> str:
+    if sys.platform == "win32":
+        return "Windows 11" if sys.getwindowsversion().build >= 22000 else "Windows 10"
+    if sys.platform.startswith("linux"):
+        try:
+            return platform.freedesktop_os_release().get("NAME", "Linux")
+        except OSError:
+            return "Linux"
+    return platform.system()
+
+
+def valid_id(value) -> bool:
+    return (isinstance(value, str) and len(value) == 32
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def valid_number(value) -> bool:
+    return type(value) is int and 0 <= value < 2**63
+
+
+def validate_rows(kind, rows) -> None:
+    if kind not in TABLES or not isinstance(rows, list) or len(rows) > BATCH_SIZE:
+        raise ValueError("Invalid history batch")
+    previous = 0
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 4:
+            raise ValueError("Invalid interval")
+        row_id, start, end, label = row
+        if not (all(map(valid_number, (row_id, start, end))) and row_id > previous
+                and start <= end and isinstance(label, str) and 0 < len(label) <= 512
+                and (kind != "p" or label in ("active", "idle", "sleep"))):
+            raise ValueError("Invalid interval fields")
+        previous = row_id
+
+
+def validate_device(status) -> None:
+    if not (isinstance(status, dict) and valid_id(status.get("id"))
+            and all(isinstance(status.get(key), str) and 0 < len(status[key]) <= 128
+                    for key in ("name", "os"))
+            and valid_number(status.get("observed")) and isinstance(status.get("live"), dict)):
+        raise ValueError("Invalid device")
+    for kind, interval in status["live"].items():
+        validate_rows(kind, [interval])
+
+
+class SyncStore:
+    def __init__(self, path: Path, *, name: str | None = None, os_name: str | None = None):
+        self.path = Path(path)
+        with self._connect() as conn:
+            conn.executescript(SCHEMA)
+            conn.execute("INSERT OR IGNORE INTO sync_settings VALUES ('id', ?)", (uuid.uuid4().hex,))
+            device_id = conn.execute("SELECT value FROM sync_settings WHERE key='id'").fetchone()[0]
+        self.local = Device(device_id, (name or socket.gethostname() or "TimeTrace")[:128],
+                            (os_name or platform_name())[:128])
+
+    @contextmanager
+    def _connect(self):
+        conn = sqlite3.connect(self.path, timeout=3)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def setting(self, key: str) -> str | None:
+        with self._connect() as conn:
+            result = conn.execute("SELECT value FROM sync_settings WHERE key=?", (key,)).fetchone()
+        return result[0] if result else None
+
+    def set_setting(self, key: str, value: str | None) -> None:
+        with self._connect() as conn:
+            if value is None:
+                conn.execute("DELETE FROM sync_settings WHERE key=?", (key,))
+            else:
+                conn.execute("INSERT OR REPLACE INTO sync_settings VALUES (?, ?)", (key, value))
+
+    def replace_setting(self, key: str, previous: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE sync_settings SET value=? WHERE key=? AND value=?",
+                         (value, key, previous))
+
+    def devices(self) -> list[Device]:
+        with self._connect() as conn:
+            return [Device(*row) for row in conn.execute(
+                "SELECT id, name, os FROM sync_devices ORDER BY name, os, id"
+            )]
+
+    def save_device(self, status: dict, token_hash: str | None = None, *, hub: str | None = None) -> None:
+        validate_device(status)
+        if status["id"] == self.local.id:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sync_devices VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET name=excluded.name, os=excluded.os, "
+                "observed=excluded.observed, live=excluded.live, "
+                "token_hash=COALESCE(excluded.token_hash, sync_devices.token_hash), "
+                "hub=COALESCE(excluded.hub, sync_devices.hub) "
+                "WHERE excluded.observed >= sync_devices.observed OR excluded.token_hash IS NOT NULL "
+                "OR (excluded.hub IS NOT NULL AND COALESCE(sync_devices.hub, '') <> excluded.hub)",
+                (status["id"], status["name"], status["os"], status["observed"],
+                 json.dumps(status["live"]), token_hash, hub),
+            )
+
+    def device_token(self, device: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT token_hash FROM sync_devices WHERE id=?", (device,)).fetchone()
+        return row[0] if row else None
+
+    def paired_statuses(self) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, os, observed, live FROM sync_devices "
+                "WHERE token_hash IS NOT NULL ORDER BY id"
+            ).fetchall()
+        return [
+            {"id": device, "name": name, "os": os_name, "observed": ts, "live": json.loads(live)}
+            for device, name, os_name, ts, live in rows
+        ]
+
+    def _local_intervals(self, kind: str, cursor: int, live_at: int | None = None) -> list:
+        table, label_column = TABLES[kind]
+        if live_at is None:
+            selection = "id > ? AND end_ts IS NOT NULL"
+            end_column = "end_ts"
+            args = (cursor, BATCH_SIZE)
+        else:
+            selection = "end_ts IS NULL AND start_ts <= ?"
+            end_column = "?"
+            args = (live_at, live_at, 1)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, start_ts, {end_column}, {label_column} FROM {table} "
+                f"WHERE {selection} ORDER BY id LIMIT ?", args,
+            ).fetchall()
+        if kind == "a":
+            return [[row_id, start, end, self._app_label(label)] for row_id, start, end, label in rows]
+        return [list(row) for row in rows]
+
+    @staticmethod
+    def _app_label(resource: str) -> str:
+        label = display_name(resource)
+        if label == resource or label == resource.removesuffix(".exe"):
+            label = ntpath.basename(label)
+        return (label or "Приложение")[:512]
+
+    def device_status(self) -> dict:
+        with self._connect() as conn:
+            heartbeat = conn.execute(
+                "SELECT value FROM tracking_state WHERE key='heartbeat'"
+            ).fetchone()
+        observed = heartbeat[0] if heartbeat else 0
+        live = {}
+        for kind in TABLES:
+            if rows := self._local_intervals(kind, 0, live_at=observed):
+                live[kind] = rows[0]
+        return {"id": self.local.id, "name": self.local.name, "os": self.local.os_name,
+                "observed": observed, "live": live}
+
+    def _batches(self, cursors: dict, read):
+        for kind in TABLES:
+            cursor = cursors.get(kind, 0)
+            for _ in range(BATCHES_PER_STREAM):
+                rows = read(kind, cursor)
+                if not rows:
+                    break
+                yield {"kind": kind, "rows": rows}
+                cursor = rows[-1][0]
+                if len(rows) < BATCH_SIZE:
+                    break
+
+    def local_batches(self, cursors: dict):
+        return self._batches(cursors, self._local_intervals)
+
+    def remote_batches(self, device: str, cursors: dict):
+        def read(kind, cursor):
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, start_ts, end_ts, label FROM sync_history "
+                    "WHERE device=? AND kind=? AND id>? ORDER BY id LIMIT ?",
+                    (device, kind, cursor, BATCH_SIZE),
+                ).fetchall()
+            return [list(row) for row in rows]
+        return self._batches(cursors, read)
+
+    def cursors(self, *, device: str | None = None, hub: str | None = None) -> dict[str, dict[str, int]]:
+        query = "SELECT device, kind, MAX(id) FROM sync_history"
+        args = ()
+        if device is not None:
+            query += " WHERE device=?"
+            args = (device,)
+        elif hub is not None:
+            query += " WHERE device IN (SELECT id FROM sync_devices WHERE hub=?)"
+            args = (hub,)
+        with self._connect() as conn:
+            rows = conn.execute(query + " GROUP BY device, kind", args)
+            result = {}
+            for device, kind, last in rows:
+                result.setdefault(device, {})[kind] = last
+        return result
+
+    def apply_batch(self, device: str, kind: str, rows: list) -> None:
+        if not valid_id(device) or device == self.local.id:
+            raise ValueError("Invalid history owner")
+        validate_rows(kind, rows)
+        with self._connect() as conn:
+            conn.executemany("INSERT OR IGNORE INTO sync_history VALUES (?, ?, ?, ?, ?, ?)",
+                             [(device, kind, *row) for row in rows])
+
+    def _intervals(self, device: str, kind: str, start: int, end: int) -> list:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            rows = conn.execute(
+                "SELECT id, start_ts, end_ts, label FROM sync_history "
+                "WHERE device=? AND kind=? AND start_ts < ? AND end_ts > ? ORDER BY id",
+                (device, kind, end, start),
+            ).fetchall()
+            status = conn.execute("SELECT live FROM sync_devices WHERE id=?", (device,)).fetchone()
+            live = json.loads(status[0]).get(kind) if status else None
+            if live and live[1] < end and live[2] > start and not conn.execute(
+                "SELECT 1 FROM sync_history WHERE device=? AND kind=? AND id=?",
+                (device, kind, live[0]),
+            ).fetchone():
+                rows.append(live)
+        return [(row_id, max(a, start), min(b, end), label) for row_id, a, b, label in rows if b > a]
+
+    def presence(self, device: str, start: int, end: int) -> list[PresenceInterval]:
+        return [PresenceInterval(row_id, label, a, b)
+                for row_id, a, b, label in self._intervals(device, "p", start, end)]
+
+    def apps(self, device: str, start: int, end: int) -> list[AppInterval]:
+        return [AppInterval(row_id, label, None, a, b, label)
+                for row_id, a, b, label in self._intervals(device, "a", start, end)]

@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QIcon
 from PySide6.QtWidgets import QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from timetrace.app_names import display_name
@@ -30,7 +30,7 @@ def aggregate_app_durations(intervals: Sequence[AppInterval]) -> list[AppSummary
     totals: dict[str, int] = {}
     for interval in intervals:
         duration = (interval.end_ts or 0) - interval.start_ts
-        name = display_name(interval.resource_class, interval.window_title)
+        name = interval.display_label or display_name(interval.resource_class, interval.window_title)
         totals[name] = totals.get(name, 0) + duration
 
     grand_total = sum(totals.values())
@@ -64,11 +64,13 @@ class AppListWidget(QWidget):
         summaries = aggregate_app_durations(intervals)
         icon_keys: dict[str, str] = {}
         for interval in intervals:
-            name = display_name(interval.resource_class, interval.window_title)
-            icon_keys.setdefault(name, interval.resource_class)
+            if interval.display_label is None:
+                name = display_name(interval.resource_class, interval.window_title)
+                icon_keys.setdefault(name, interval.resource_class)
         self._table.setRowCount(len(summaries))
         for row, summary in enumerate(summaries):
-            icon = resolve_icon(icon_keys.get(summary.resource_class, summary.resource_class))
+            key = icon_keys.get(summary.resource_class)
+            icon = resolve_icon(key) if key else QIcon()
             name_item = QTableWidgetItem(icon, summary.resource_class)
             self._table.setItem(row, 0, name_item)
             self._table.setItem(row, 1, QTableWidgetItem(f"{summary.percent:.1f}%"))

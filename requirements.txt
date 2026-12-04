@@ -1,5 +1,6 @@
 build==1.6.1
 cffi==2.1.1
+cryptography>=43
 iniconfig==2.3.1
 packaging==26.3
 pluggy==1.7.0

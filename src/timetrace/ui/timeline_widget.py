@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
+from html import escape
 from typing import Callable
 
 from PySide6.QtCore import QRectF, Signal
@@ -119,9 +120,8 @@ class TimelineTrackWidget(QWidget):
 
         if self._segment_label_resolver is not None:
             if hovered_segment is not None:
-                QToolTip.showText(
-                    event.globalPosition().toPoint(), self._segment_tooltip(hovered_segment), self
-                )
+                tooltip = escape(self._segment_tooltip(hovered_segment)).replace("\n", "<br>")
+                QToolTip.showText(event.globalPosition().toPoint(), f"<span>{tooltip}</span>", self)
             else:
                 QToolTip.hideText()
 

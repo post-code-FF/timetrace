@@ -36,9 +36,12 @@ def build_app(argv: list[str]):
     from timetrace.db import Store
     from timetrace.env_detect import detect_desktop_environment, detect_session_type
     from timetrace.icons import app_icon
+    from timetrace.sync.network import DesktopSync
+    from timetrace.sync.storage import SyncStore
     from timetrace.tracking.coordinator import TrackingCoordinator
     from timetrace.ui.main_window import MainWindow
     from timetrace.ui.settings_dialog import SettingsDialog
+    from timetrace.ui.sync_dialog import SyncDialog
     from timetrace.ui.tray import TrayIcon
 
     logging.basicConfig(level=logging.DEBUG if os.getenv("TIMETRACE_DEBUG") == "1" else logging.WARNING,
@@ -105,7 +108,16 @@ def build_app(argv: list[str]):
     )
     coordinator.start()
 
-    window = MainWindow(store, tz=tz)
+    sync_store = SyncStore(paths.db_file_path())
+    sync = DesktopSync(sync_store)
+    window = MainWindow(store, tz=tz, sync_store=sync_store)
+
+    def open_sync():
+        dialog = SyncDialog(sync, parent=window)
+        dialog.exec()
+        window.refresh()
+
+    window.syncRequested.connect(open_sync)
     window.setWindowTitle("TimeTrace")
     def update_extension_notice():
         extension_notice = " ".join(notice for backend in (window_backend, idle_backend)
@@ -154,6 +166,7 @@ def build_app(argv: list[str]):
         refresh_timer.stop()
         checkpoint_timer.stop()
         coordinator.stop()
+        sync.close()
         store.close()
         if single_instance is not None:
             single_instance.release()
