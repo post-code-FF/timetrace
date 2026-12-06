@@ -1,4 +1,5 @@
 # src/timetrace/tracking/coordinator.py
+import logging
 import queue
 import sys
 import time
@@ -8,6 +9,8 @@ from timetrace.backends.idle_base import IdleBackend, NullIdleBackend
 from timetrace.backends.sleep_monitor import NullSleepMonitor, SleepBackend
 from timetrace.backends.window_base import ActiveWindowBackend, NullActiveWindowBackend
 from timetrace.db import Store
+
+log = logging.getLogger(__name__)
 
 
 def _default_clock() -> int:
@@ -23,6 +26,7 @@ class TrackingCoordinator:
         idle_threshold_ms: int,
         clock: Callable[[], int] | None = None,
         sleep_backend: SleepBackend | None = None,
+        fullscreen_playback: Callable[[str, bool], bool] | None = None,
     ) -> None:
         self._store = store
         self._idle_backend = idle_backend
@@ -30,6 +34,8 @@ class TrackingCoordinator:
         self._sleep_backend = sleep_backend or NullSleepMonitor()
         self._threshold_ms = idle_threshold_ms
         self._clock = clock or _default_clock
+        self._fullscreen_playback = fullscreen_playback
+        self._last_playback_check: int | None = None
         self._queue: queue.Queue = queue.Queue()
 
         self._idle = False
@@ -103,6 +109,13 @@ class TrackingCoordinator:
             try:
                 event = self._queue.get_nowait()
             except queue.Empty:
+                if self._can_check_playback():
+                    ts = max(self._last_ts, self._clock())
+                    if self._last_playback_check is None or ts - self._last_playback_check >= 1000:
+                        with self._store.transaction():
+                            self._refresh_presence(ts)
+                            self._store.checkpoint(ts)
+                        self._last_ts = ts
                 return
             ts = max(self._last_ts, event[-1])
             event = (*event[:-1], ts)
@@ -123,11 +136,14 @@ class TrackingCoordinator:
             self._sleeping = False
             self._refresh_presence(event[1])
         elif kind == "session":
-            self._idle, self._blocked = event[1], event[2]
-            self._refresh_presence(event[3])
+            idle, blocked, ts = event[1:]
+            if (idle, blocked) != (self._idle, self._blocked):
+                self._idle, self._blocked = idle, blocked
+                self._refresh_presence(ts)
         elif kind == "fullscreen":
-            self._fullscreen = event[1]
-            self._refresh_presence(event[2])
+            if self._fullscreen != event[1]:
+                self._fullscreen = event[1]
+                self._refresh_presence(event[2])
         elif kind == "window":
             self._on_window_changed(event[1], event[2], event[3])
 
@@ -143,8 +159,19 @@ class TrackingCoordinator:
         self._idle = False
         self._refresh_presence(ts)
 
+    def _can_check_playback(self) -> bool:
+        return (self._idle and not self._blocked and not self._sleeping
+                and self._current_window is not None and self._fullscreen_playback is not None)
+
     def _refresh_presence(self, ts: int) -> None:
-        away = self._blocked or (self._idle and not self._fullscreen)
+        watching_video = False
+        if self._can_check_playback():
+            self._last_playback_check = ts
+            try:
+                watching_video = self._fullscreen_playback(self._current_window[0], self._fullscreen)
+            except Exception:
+                log.debug("Unable to read fullscreen playback state", exc_info=True)
+        away = self._blocked or (self._idle and not watching_video)
         state = "sleep" if self._sleeping else ("idle" if away else "active")
         if state == self._presence_state:
             return
@@ -160,7 +187,11 @@ class TrackingCoordinator:
             self._open_app_resource_class = resource_class
 
     def _on_window_changed(self, resource_class: str, title: str | None, ts: int) -> None:
+        previous_app = self._current_window[0] if self._current_window else ""
         self._current_window = (resource_class, title) if resource_class else None
+        if previous_app != resource_class:
+            self._fullscreen = False
+            self._refresh_presence(ts)
         if self._presence_state != "active":
             return
         if self._open_app_resource_class == resource_class:

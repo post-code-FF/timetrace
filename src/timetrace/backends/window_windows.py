@@ -1,7 +1,13 @@
 import ctypes
 import threading
 import time
+from ctypes import wintypes
 from typing import Callable, Protocol
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
 
 class WindowsWindowClient(Protocol):
@@ -14,6 +20,21 @@ class Win32WindowClient:
     def __init__(self) -> None:
         self._user32 = ctypes.windll.user32
         self._kernel32 = ctypes.windll.kernel32
+        self._user32.GetForegroundWindow.restype = wintypes.HWND
+        self._user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        self._user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        self._user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self._user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        self._user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        self._user32.MonitorFromWindow.restype = wintypes.HMONITOR
+        self._user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+        self._user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        self._kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self._kernel32.OpenProcess.restype = wintypes.HANDLE
+        self._kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         self._fullscreen = False
 
     def get_active_window_info(self) -> tuple[str, str | None] | None:
@@ -46,16 +67,15 @@ class Win32WindowClient:
         return None
 
     def _is_fullscreen(self, hwnd) -> bool:
-        class RECT(ctypes.Structure):
-            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-        rect = RECT()
+        GWL_STYLE, WS_CAPTION = -16, 0x00C00000
+        # The frame of a maximized window can cover the entire monitor when
+        # the taskbar is hidden. A normal window still has its caption style.
+        if self._user32.GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION == WS_CAPTION:
+            return False
+        rect = wintypes.RECT()
         if not self._user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return False
         monitor = self._user32.MonitorFromWindow(hwnd, 2)
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT),
-                        ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(MONITORINFO)
         if not self._user32.GetMonitorInfoW(monitor, ctypes.byref(info)):

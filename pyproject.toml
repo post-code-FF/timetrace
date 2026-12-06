@@ -10,7 +10,12 @@ dependencies = [
     "pyobjc-framework-Cocoa>=12.2.2,<13; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=12.2.2,<13; sys_platform == 'darwin'",
     "PySide6==6.8.3; sys_platform == 'win32'",
+    "winrt-Windows.Foundation==3.2.1; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections==3.2.1; sys_platform == 'win32'",
+    "winrt-Windows.Media==3.2.1; sys_platform == 'win32'",
+    "winrt-Windows.Media.Control==3.2.1; sys_platform == 'win32'",
     "python-xlib>=0.33; sys_platform == 'linux'",
+    "jeepney==0.9.0; sys_platform == 'linux'",
     "pywayland>=0.4.17; sys_platform == 'linux'",
 ]
 
@@ -28,7 +33,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"timetrace.assets" = ["icon.png", "application.svg", "macos-tray.svg"]
+"timetrace.assets" = ["icon.png", "application.svg", "macos-icon.png", "macos-tray.svg"]
 "timetrace.assets.kwin_script" = ["metadata.json", "contents/code/main.js"]
 "timetrace.assets.gnome_extension" = ["metadata.json", "extension.js"]
 

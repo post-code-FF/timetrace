@@ -108,7 +108,8 @@ def app_icon():
 
     from PySide6.QtGui import QIcon
 
-    icon_file = resources.files("timetrace.assets") / "icon.png"
+    icon_name = "macos-icon.png" if sys.platform == "darwin" else "icon.png"
+    icon_file = resources.files("timetrace.assets") / icon_name
     if icon_file.is_file():
         return QIcon(str(icon_file))
     return QIcon.fromTheme("timetrace")

@@ -101,6 +101,16 @@ def build_app(argv: list[str]):
     session = detect_session_type()
     idle_backend = select_idle_backend(desktop, session)
     window_backend = select_window_backend(desktop, session)
+    fullscreen_playback = None
+    if is_macos:
+        from timetrace.backends.macos import is_playing_fullscreen
+        fullscreen_playback = is_playing_fullscreen
+    elif is_windows:
+        from timetrace.backends.playback_windows import WindowsFullscreenPlayback
+        fullscreen_playback = WindowsFullscreenPlayback()
+    elif sys.platform.startswith("linux"):
+        from timetrace.backends.playback_linux import is_playing_fullscreen
+        fullscreen_playback = is_playing_fullscreen
     try:
         if is_macos:
             from timetrace.backends.macos import MacOSSleepMonitor
@@ -119,6 +129,7 @@ def build_app(argv: list[str]):
         window_backend,
         idle_threshold_ms=config.idle_threshold_minutes * 60_000,
         sleep_backend=sleep_backend,
+        fullscreen_playback=fullscreen_playback,
     )
     coordinator.start()
 

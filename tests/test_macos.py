@@ -16,6 +16,24 @@ from timetrace.backends.idle_factory import select_idle_backend
 from timetrace.backends.window_factory import select_window_backend
 
 
+def test_fullscreen_display_assertion_must_be_for_video_playback(monkeypatch):
+    import os
+    from Foundation import NSActivityIdleDisplaySleepDisabled, NSProcessInfo
+    from timetrace.backends import macos
+
+    monkeypatch.setattr(macos, "_frontmost_app", lambda: ("test.app", "Test", os.getpid()))
+    process = NSProcessInfo.processInfo()
+    for label, expected in (("Keep display awake", False), ("Video Wake Lock", True)):
+        activity = process.beginActivityWithOptions_reason_(NSActivityIdleDisplaySleepDisabled, label)
+        try:
+            assert macos.is_playing_fullscreen("macos:test.app", True) is expected
+            assert not macos.is_playing_fullscreen("macos:test.app", False)
+            assert not macos.is_playing_fullscreen("macos:other.app", True)
+        finally:
+            process.endActivity_(activity)
+    assert not macos.is_playing_fullscreen("macos:test.app", True)
+
+
 def test_macos_factories_select_native_backends(qapp):
     assert isinstance(select_idle_backend("other", "unknown"), MacOSIdleBackend)
     assert isinstance(select_window_backend("other", "unknown"), MacOSActiveAppBackend)
@@ -57,6 +75,23 @@ def test_fullscreen_changes_are_reported_for_the_same_app(qapp):
     finally:
         backend.stop()
 
+
+
+def test_fullscreen_video_window_can_be_behind_a_small_browser_window(monkeypatch):
+    from Quartz import CGRectMake
+    from timetrace.backends import macos
+
+    def window(width, height, layer=0):
+        return {macos.kCGWindowOwnerPID: 101, macos.kCGWindowLayer: layer,
+                macos.kCGWindowBounds: {"X": 0, "Y": 0, "Width": width, "Height": height}}
+
+    windows = [window(400, 300), window(1440, 900, 3)]
+    monkeypatch.setattr(macos, "CGWindowListCopyWindowInfo", lambda *_: windows)
+    monkeypatch.setattr(macos, "CGGetActiveDisplayList", lambda *_: (0, [1], 1))
+    monkeypatch.setattr(macos, "CGDisplayBounds", lambda _: CGRectMake(0, 0, 1440, 900))
+    assert macos._frontmost_window_is_fullscreen(101)
+    windows.pop()
+    assert not macos._frontmost_window_is_fullscreen(101)
 
 def test_idle_callbacks_follow_threshold_and_resume(qapp):
     elapsed = [0]

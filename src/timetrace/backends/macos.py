@@ -1,5 +1,9 @@
 """Native macOS tracking through AppKit and Quartz."""
+import ctypes
 import time
+from functools import lru_cache
+
+import objc
 
 from AppKit import (
     NSWorkspace,
@@ -27,6 +31,14 @@ from Quartz import (
 
 from timetrace.backends.idle_state_machine import IdleStateMachine
 
+_VIDEO_ASSERTIONS = {
+    "com.apple.webcore: htmlmediaelement playback",  # Safari and other WebKit players
+    "io.mpv.video_playing_back",
+    "playing video",  # Chromium
+    "video wake lock",  # Chromium
+    "video-playing",  # Firefox
+}
+
 
 def _now_ms() -> int:
     return time.time_ns() // 1_000_000
@@ -44,19 +56,55 @@ def _frontmost_app() -> tuple[str, str, int] | None:
 
 
 def _frontmost_window_is_fullscreen(pid: int) -> bool:
+    error, displays, _ = CGGetActiveDisplayList(32, None, None)
+    if error:
+        return False
+    screens = [CGDisplayBounds(display) for display in displays]
     windows = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
     )
     for window in windows or ():
-        if window.get(kCGWindowOwnerPID) != pid or window.get(kCGWindowLayer) != 0:
+        if (window.get(kCGWindowOwnerPID) != pid or window.get(kCGWindowLayer, 0) < 0
+                or kCGWindowBounds not in window):
             continue
         valid, bounds = CGRectMakeWithDictionaryRepresentation(window[kCGWindowBounds], None)
-        error, displays, _ = CGGetActiveDisplayList(32, None, None)
-        return valid and error == 0 and any(
-            CGRectContainsRect(bounds, CGDisplayBounds(display)) for display in displays
-        )
+        if valid and any(CGRectContainsRect(bounds, screen) for screen in screens):
+            return True
     return False
+
+
+@lru_cache(maxsize=1)
+def _power_assertion_functions():
+    copy = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit").IOPMCopyAssertionsByProcess
+    copy.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    copy.restype = ctypes.c_int
+    release = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation").CFRelease
+    release.argtypes = [ctypes.c_void_p]
+    release.restype = None
+    return copy, release
+
+
+def is_playing_fullscreen(resource_class: str, fullscreen: bool) -> bool:
+    if not fullscreen:
+        return False
+    app = _frontmost_app()
+    if app is None or resource_class != f"macos:{app[0]}":
+        return False
+    copy, release = _power_assertion_functions()
+    result = ctypes.c_void_p()
+    if copy(ctypes.byref(result)) != 0 or not result:
+        return False
+    try:
+        assertions = objc.objc_object(c_void_p=result.value)
+        return any(
+            assertion.get("AssertLevel", 0) > 0
+            and assertion.get("AssertType") in ("PreventUserIdleDisplaySleep", "NoDisplaySleepAssertion")
+            and str(assertion.get("AssertName", "")).casefold() in _VIDEO_ASSERTIONS
+            for assertion in assertions.get(app[2], ())
+        )
+    finally:
+        release(result)
 
 
 def _input_idle_ms() -> int:
@@ -88,7 +136,9 @@ class MacOSActiveAppBackend:
     def _poll(self) -> None:
         current = self._read_app()
         now = _now_ms()
-        if current != self._previous:
+        previous = self._previous
+        changed = current != previous
+        if changed:
             self._previous = current
             if current is None:
                 self._on_window_changed("", None, now)
@@ -97,7 +147,7 @@ class MacOSActiveAppBackend:
                 self._on_window_changed(f"macos:{identifier}", name, now)
         if self._on_fullscreen is not None:
             fullscreen = current is not None and self._is_fullscreen(current[2])
-            if fullscreen != self._fullscreen:
+            if fullscreen != self._fullscreen or (changed and fullscreen):
                 self._fullscreen = fullscreen
                 self._on_fullscreen(fullscreen, now)
 

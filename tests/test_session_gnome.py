@@ -51,6 +51,7 @@ def test_idle_lock_missing_api_and_extension_stop_pause_accounting():
     backend = GnomeSessionBackend.__new__(GnomeSessionBackend)
     windows, presence = [], []
     backend._window = lambda *a: windows.append(a)
+    backend._fullscreen = None
     backend._presence = lambda *a: presence.append(a)
     backend._threshold = 5000
     backend._last_state = None
@@ -103,10 +104,11 @@ def test_start_installs_bundled_extension(qtbot, tmp_path, monkeypatch):
         backend.stop()
 
 
-def test_fullscreen_exempts_idle_but_never_lock_or_missing_bridge():
+def test_reports_fullscreen_separately_from_idle_and_suppresses_it_when_blocked():
     backend = GnomeSessionBackend.__new__(GnomeSessionBackend)
-    presence = []
+    presence, fullscreen = [], []
     backend._window = None
+    backend.start_fullscreen_monitor(lambda value, ts: fullscreen.append(value))
     backend._presence = lambda *args: presence.append(args)
     backend._threshold = 5000
     backend._last_state = None
@@ -115,7 +117,8 @@ def test_fullscreen_exempts_idle_but_never_lock_or_missing_bridge():
         dict(fullscreen=True, locked=True), dict(fullscreen=True, available=False),
     ], 1):
         backend._accept(json.loads(packet(seq=seq, ts=seq*1000, idle_ms=7000, **change))['events'][0])
-    assert presence == [(False, False, 1000), (True, False, 2000), (False, True, 3000)]
+    assert presence == [(True, False, 1000), (False, True, 3000)]
+    assert fullscreen == [True, False, False, False]
 
 
 def test_old_loaded_extension_keeps_upgrade_notice_until_fullscreen_is_supported(qtbot):

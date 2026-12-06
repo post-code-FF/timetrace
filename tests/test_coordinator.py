@@ -464,7 +464,10 @@ class FakeFullscreenWindowBackend(FakeWindowBackend):
 def test_fullscreen_exempts_idle_until_fullscreen_ends(tmp_path):
     store = Store(tmp_path / 'data.db')
     idle, window = FakeIdleBackend(), FakeFullscreenWindowBackend()
-    c = TrackingCoordinator(store, idle, window, 5000, clock=lambda: 1000)
+    c = TrackingCoordinator(
+        store, idle, window, 5000, clock=lambda: 1000,
+        fullscreen_playback=lambda app, fullscreen: app == 'firefox' and fullscreen,
+    )
     c.start()
     window.on_window_changed('firefox', 'YouTube', 2000)
     window.fullscreen(True, 2000)
@@ -484,11 +487,53 @@ def test_fullscreen_exempts_idle_until_fullscreen_ends(tmp_path):
     store.close()
 
 
+
+def test_fullscreen_video_stays_active_past_idle_but_pause_and_windowed_playback_do_not(tmp_path):
+    store = Store(tmp_path / 'data.db')
+    idle, window = FakeIdleBackend(), FakeFullscreenWindowBackend()
+    clock, playing = [1000], [True]
+    c = TrackingCoordinator(
+        store, idle, window, 300_000, clock=lambda: clock[0],
+        fullscreen_playback=lambda app, fullscreen: app == 'firefox' and fullscreen and playing[0],
+    )
+    c.start()
+    window.on_window_changed('firefox', 'VK Видео', 2000)
+    window.fullscreen(True, 2000)
+    idle.on_idle(302000)
+    c.process_pending_events()
+    assert store.get_open_presence_interval().state == 'active'
+    assert store.get_open_app_interval().resource_class == 'firefox'
+
+    playing[0] = False
+    clock[0] = 303000
+    c.process_pending_events()
+    assert store.get_open_presence_interval().state == 'idle'
+    assert store.get_open_presence_interval().start_ts == 303000
+
+    playing[0] = True
+    clock[0] = 304000
+    c.process_pending_events()
+    assert store.get_open_presence_interval().state == 'active'
+
+    window.fullscreen(False, 305000)
+    c.process_pending_events()
+    assert store.get_open_presence_interval().state == 'idle'
+
+    window.on_window_changed('game', 'Fullscreen game', 306000)
+    window.fullscreen(True, 306000)
+    c.process_pending_events()
+    assert store.get_open_presence_interval().start_ts == 305000
+    store.close()
+
 def test_fullscreen_cannot_override_sleep_or_blocked_session(tmp_path):
     store = Store(tmp_path / 'data.db')
     idle, window, sleep = FakeIdleBackend(), FakeFullscreenWindowBackend(), FakeSleepBackend()
-    c = TrackingCoordinator(store, idle, window, 5000, clock=lambda: 1000, sleep_backend=sleep)
+    c = TrackingCoordinator(
+        store, idle, window, 5000, clock=lambda: 1000, sleep_backend=sleep,
+        fullscreen_playback=lambda app, fullscreen: app == 'firefox' and fullscreen,
+    )
     c.start()
+    window.on_window_changed('firefox', 'Video', 2000)
     window.fullscreen(True, 2000)
     idle.on_idle(7000)
     sleep.on_sleep(8000)
@@ -517,8 +562,12 @@ def test_background_window_and_title_changes_do_not_end_idle(tmp_path):
 def test_input_during_fullscreen_clears_idle_before_leaving_fullscreen(tmp_path):
     store = Store(tmp_path / 'data.db')
     idle, window = FakeIdleBackend(), FakeFullscreenWindowBackend()
-    c = TrackingCoordinator(store, idle, window, 5000, clock=lambda: 1000)
+    c = TrackingCoordinator(
+        store, idle, window, 5000, clock=lambda: 1000,
+        fullscreen_playback=lambda app, fullscreen: app == 'firefox' and fullscreen,
+    )
     c.start()
+    window.on_window_changed('firefox', 'Video', 2000)
     idle.on_idle(6000)
     c.process_pending_events()
     assert store.get_open_presence_interval().state == 'idle'

@@ -33,13 +33,16 @@ class CinnamonSessionBackend:
         self._timer.timeout.connect(self._poll)
         self._pending = None
         self._stopped = True
-        self._window = self._presence = None
+        self._window = self._presence = self._fullscreen = None
         self._threshold = 300_000
         self.extension_notice = None
 
     def start_presence_monitor(self, threshold_ms, callback):
         self._threshold = threshold_ms
         self._presence = callback
+
+    def start_fullscreen_monitor(self, callback):
+        self._fullscreen = callback
 
     def update_threshold(self, threshold_ms):
         self._threshold = threshold_ms
@@ -87,9 +90,11 @@ class CinnamonSessionBackend:
             raise ValueError("Invalid Cinnamon snapshot")
         ts = int(time.time() * 1000)
         blocked = snapshot["locked"]
-        idle = not blocked and snapshot["idle_ms"] >= self._threshold and not snapshot["fullscreen"]
+        idle = not blocked and snapshot["idle_ms"] >= self._threshold
         if self._window:
             self._window(snapshot["app_id"] if not blocked else "", (snapshot["title"] or None) if not blocked else None, ts)
+        if self._fullscreen:
+            self._fullscreen(not blocked and snapshot["fullscreen"], ts)
         if self._presence:
             self._presence(idle, blocked, ts)
 
@@ -104,4 +109,4 @@ class CinnamonSessionBackend:
     def stop(self):
         self._stopped = True
         self._timer.stop()
-        self._window = self._presence = None
+        self._window = self._presence = self._fullscreen = None

@@ -2,10 +2,21 @@ import sys
 
 import pytest
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QWidget
 
 from timetrace.icons import app_icon
 from timetrace.ui.tray import TrayIcon
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS application icon")
+def test_macos_application_icon_uses_the_rounded_square_asset(qtbot):
+    from importlib import resources
+
+    path = resources.files("timetrace.assets") / "macos-icon.png"
+    icon = app_icon().pixmap(128, 128).toImage()
+    assert not icon.isNull()
+    assert icon == QIcon(str(path)).pixmap(128, 128).toImage()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS menu bar integration")
@@ -27,9 +38,12 @@ def test_macos_tray_uses_a_monochrome_retina_template(qtbot):
 
 @pytest.mark.parametrize("platform", ("linux", "win32"))
 def test_other_platforms_keep_the_application_icon(qtbot, monkeypatch, platform):
+    from importlib import resources
+
     window = QWidget()
     qtbot.addWidget(window)
-    expected = app_icon().pixmap(24, 24).toImage()
+    path = resources.files("timetrace.assets") / "icon.png"
+    expected = QIcon(str(path)).pixmap(24, 24).toImage()
     monkeypatch.setattr(sys, "platform", platform)
     icon = TrayIcon(window, on_quit=lambda: None).icon()
     assert not icon.isMask()

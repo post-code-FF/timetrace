@@ -67,6 +67,7 @@ class GnomeSessionBackend:
         self._connection_name = None
         self._last_seen = time.monotonic()
         self._window = None
+        self._fullscreen = None
         self._presence = None
         self._threshold = 300_000
         self._pending = None
@@ -91,6 +92,9 @@ class GnomeSessionBackend:
     def start_presence_monitor(self, threshold_ms: int, callback: Callable):
         self._threshold = threshold_ms
         self._presence = callback
+
+    def start_fullscreen_monitor(self, callback: Callable):
+        self._fullscreen = callback
 
     def update_threshold(self, threshold_ms: int):
         self._threshold = threshold_ms
@@ -173,11 +177,13 @@ class GnomeSessionBackend:
             self._last_state = None
         # Idle API returning -1 means unsupported, not active. Fail closed.
         blocked = not e["available"] or e["locked"] or e["idle_ms"] < 0
-        idle = e["idle_ms"] >= self._threshold and not e.get("fullscreen", False)
+        idle = not blocked and e["idle_ms"] >= self._threshold
         state = (blocked, idle)
         # Queue focus first; coordinator's gate handles blocked transitions.
         if self._window:
             self._window(e["app_id"] if not blocked else "", e["title"] or None, e["ts"])
+        if self._fullscreen:
+            self._fullscreen(not blocked and e.get("fullscreen", False), e["ts"])
         if state != self._last_state and self._presence:
             self._presence(idle, blocked, e["ts"])
         self._last_state = state
@@ -189,7 +195,7 @@ class GnomeSessionBackend:
         self._stopped = True
         self._timer.stop()
         self._bus.disconnect(SERVICE, PATH, INTERFACE, "Changed", self._receiver, self._slot)
-        self._window = self._presence = None
+        self._window = self._presence = self._fullscreen = None
         if self._connection_name:
             from PySide6.QtDBus import QDBusConnection
             QDBusConnection.disconnectFromBus(self._connection_name)

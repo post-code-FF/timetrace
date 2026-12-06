@@ -12,7 +12,7 @@ a = Analysis(
     pathex=[str(source)],
     datas=[
         (str(source / "timetrace/assets" / asset), "timetrace/assets")
-        for asset in ("icon.png", "application.svg", "macos-tray.svg")
+        for asset in ("macos-icon.png", "application.svg", "macos-tray.svg")
     ],
     excludes=[
         "PySide6.QtDBus", "PySide6.QtPdf", "PySide6.QtWebEngineCore",
