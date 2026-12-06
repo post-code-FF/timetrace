@@ -1,6 +1,6 @@
 [project]
 name = "timetrace"
-version = "0.1.9"
+version = "0.1.10"
 description = "Desktop screen time tracker for Linux, Windows and macOS"
 requires-python = ">=3.11"
 dependencies = [

@@ -2,7 +2,7 @@
 
 ## Установка
 
-Готовый DMG предназначен для Mac с Apple Silicon и macOS 12 или новее. [Скачать TimeTrace 0.1.9](https://github.com/post-code-FF/timetrace/releases/download/v0.1.9/TimeTrace-0.1.9-macOS-arm64.dmg)
+Готовый DMG предназначен для Mac с Apple Silicon и macOS 12 или новее. [Скачать TimeTrace 0.1.10](https://github.com/post-code-FF/timetrace/releases/download/v0.1.10/TimeTrace-0.1.10-macOS-arm64.dmg)
 
 1. Откройте DMG и перетащите TimeTrace в папку «Программы».
 2. Запустите TimeTrace из папки «Программы».
@@ -29,4 +29,4 @@ python3.13 -m venv .venv
 PYTHON=.venv/bin/python bash packaging/build_macos.sh
 ```
 
-Установщик появится в `dist/TimeTrace-0.1.9-macOS-arm64.dmg`.
+Установщик появится в `dist/TimeTrace-0.1.10-macOS-arm64.dmg`.

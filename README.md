@@ -46,7 +46,7 @@ Weston, Enlightenment Wayland, Lomiri и ряда конфигураций не�
 
 ### macOS
 
-Скачайте DMG для Apple Silicon, откройте его и перетащите TimeTrace в «Программы». Требуется macOS 12 или новее. [Скачать DMG](https://github.com/post-code-FF/timetrace/releases/download/v0.1.9/TimeTrace-0.1.9-macOS-arm64.dmg) · [Первый запуск и сборка из исходников](docs/macos.md)
+Скачайте DMG для Apple Silicon, откройте его и перетащите TimeTrace в «Программы». Требуется macOS 12 или новее. [Скачать DMG](https://github.com/post-code-FF/timetrace/releases/download/v0.1.10/TimeTrace-0.1.10-macOS-arm64.dmg) · [Первый запуск и сборка из исходников](docs/macos.md)
 
 ### Linux
 
@@ -57,10 +57,10 @@ Weston, Enlightenment Wayland, Lomiri и ряда конфигураций не�
 
 Готовые пакеты — на странице [Releases](https://github.com/post-code-FF/timetrace/releases):
 
-- Debian / Ubuntu / Mint: `sudo apt install ./timetrace_0.1.9_amd64.deb`;
-- Fedora / совместимые RPM-дистрибутивы: `sudo dnf install ./timetrace-0.1.9-1.x86_64.rpm`
+- Debian / Ubuntu / Mint: `sudo apt install ./timetrace_0.1.10_amd64.deb`;
+- Fedora / совместимые RPM-дистрибутивы: `sudo dnf install ./timetrace-0.1.10-1.x86_64.rpm`
   (в openSUSE — `zypper install ./имя-пакета.rpm`);
-- Arch / CachyOS / EndeavourOS: `sudo pacman -U ./timetrace-git-0.1.9-2-x86_64.pkg.tar.zst`.
+- Arch / CachyOS / EndeavourOS: `sudo pacman -U ./timetrace-git-0.1.10-2-x86_64.pkg.tar.zst`.
 
 Начиная с 0.1.8, обновление любого из трёх пакетов автоматически перезапускает уже работающие экземпляры TimeTrace от имени их пользователей. История и настройки сохраняются; закрытое приложение при обновлении не запускается. Это работает и при переходе с пакетной версии 0.1.7. Независимые локальные копии вне `/usr/lib/timetrace` установщик не изменяет.
 
@@ -132,7 +132,7 @@ MIT
 
 ### Телефон с Android как центр
 
-1. Установите TimeTrace на телефон с Android 8.0 или новее. Подключите телефон и компьютеры к одной локальной сети. [Скачать TimeTrace.apk](https://github.com/post-code-FF/timetrace/releases/download/v0.1.9/TimeTrace.apk)
+1. Установите TimeTrace на телефон с Android 8.0 или новее. Подключите телефон и компьютеры к одной локальной сети. [Скачать TimeTrace.apk](https://github.com/post-code-FF/timetrace/releases/latest/download/TimeTrace.apk)
 2. Откройте TimeTrace на телефоне. Если центр остановлен, нажмите **Включить синхронизацию**. Когда появится статус «Центр синхронизации включён», нажмите **Получить код подключения**.
 3. На компьютере откройте **Синхронизация**, введите код и нажмите **Подключиться**. Если автоматический поиск не найдёт телефон, введите показанный на телефоне адрес в поле **IPv4-адрес центра**.
 4. Для каждой следующей установки TimeTrace получите новый код на телефоне. Код действует пять минут и используется один раз.
