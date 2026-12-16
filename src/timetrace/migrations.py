@@ -44,6 +44,22 @@ CREATE INDEX IF NOT EXISTS presence_time ON presence_intervals(start_ts, end_ts)
 CREATE INDEX IF NOT EXISTS received_time ON sync_history(kind, start_ts, end_ts);
 CREATE INDEX IF NOT EXISTS apps_by_resource ON app_intervals(resource_class);
 CREATE INDEX IF NOT EXISTS received_by_label ON sync_history(kind,device,label);
+CREATE TABLE change_log (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT, hub TEXT NOT NULL, op_id TEXT NOT NULL,
+    origin TEXT NOT NULL, entity TEXT NOT NULL, field TEXT NOT NULL, body TEXT NOT NULL,
+    UNIQUE(hub,op_id)
+);
+CREATE INDEX change_fields ON change_log(hub,entity,field);
+CREATE TABLE heads(hub TEXT,entity TEXT,field TEXT,op_id TEXT,PRIMARY KEY(hub,entity,field,op_id));
+CREATE TABLE conflicts(id TEXT PRIMARY KEY, hub TEXT, entity TEXT, field TEXT, body TEXT);
+CREATE TABLE extension_cursors(hub TEXT,owner TEXT,stream TEXT,cursor INTEGER,
+                               PRIMARY KEY(hub,owner,stream));
+CREATE TABLE transfer_previews(id TEXT PRIMARY KEY, old_hub TEXT,new_hub TEXT,snapshot TEXT);
+CREATE TABLE transfers(revision INTEGER PRIMARY KEY AUTOINCREMENT,hub TEXT NOT NULL,owner TEXT NOT NULL,
+    kind TEXT NOT NULL,id INTEGER NOT NULL,UNIQUE(hub,owner,kind,id));
+CREATE TABLE icons128(revision INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
+                      source_id TEXT NOT NULL, hash TEXT NOT NULL, pixels BLOB NOT NULL,
+                      UNIQUE(device,source_id));
 CREATE TABLE assignments (
     entity TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(entity,field)
 );
@@ -77,6 +93,8 @@ CREATE TABLE {table} (
     start_ts INTEGER NOT NULL, end_ts INTEGER, checkpoint INTEGER NOT NULL,
     version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(device,id)
 );
+CREATE TABLE {table}_changes(revision INTEGER PRIMARY KEY AUTOINCREMENT,
+    device TEXT NOT NULL, id INTEGER NOT NULL, UNIQUE(device,id));
 CREATE INDEX {table}_time ON {table}(device,start_ts,end_ts);
 CREATE UNIQUE INDEX {table}_open ON {table}(device,source_id) WHERE end_ts IS NULL;
 """
@@ -117,6 +135,14 @@ def _upgrade(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO presence_intervals SELECT id,state,start_ts,end_ts FROM presence_intervals_old")
         conn.execute("DROP TABLE presence_intervals_old")
     _seed(conn)
+    for table in games:
+        for action in ("INSERT", "UPDATE"):
+            conn.execute(f"""
+                CREATE TRIGGER stream_{table}_{action} AFTER {action} ON {table} BEGIN
+                    DELETE FROM {table}_changes WHERE device=NEW.device AND id=NEW.id;
+                    INSERT INTO {table}_changes(device,id) VALUES(NEW.device,NEW.id);
+                END
+            """)
     for table in ("app_intervals", "presence_intervals", "sync_history", *games):
         owner = ("(SELECT value FROM sync_settings WHERE key='id')"
                  if table in ("app_intervals", "presence_intervals") else "NEW.device")

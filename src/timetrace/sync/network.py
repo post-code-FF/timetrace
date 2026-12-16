@@ -19,6 +19,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 
+from timetrace.sync import extensions
 from timetrace.sync.protocol import (
     ANNOUNCE, DISCOVER, MAX_DEVICES, PORT, TIMEOUT, VERSION, Frames, fingerprint,
     fingerprint_digits, normalize_code, validate_cursors,
@@ -317,7 +318,14 @@ class Hub:
             and new_icons != self.store.icon_revision(device) and icon_cursors is not None
         )
         first = self.store.cursors(device=device).get(device, {})
-        frames.send({"type": "ready", "cursors": first, "send_icons": wants_icons})
+        features = extensions.negotiate(extensions.FEATURES, message.get("features"))
+        ready = {"type": "ready", "cursors": first, "send_icons": wants_icons}
+        if features:
+            with self.store._connect() as conn:
+                known = extensions.cursors(conn, self.digest)
+            ready.update(features=sorted(features), extensions={
+                k:v for k,v in known.items() if k.startswith(device+"/")})
+        frames.send(ready)
         batch = frames.receive()
         if wants_icons and batch.get("type") == "icons":
             status["icons"] = batch.get("icons")
@@ -356,6 +364,10 @@ class Hub:
             for batch in batches:
                 frames.send({"type": "batch", "id": owner, **batch})
         frames.send(END)
+        if features:
+            extensions.receive_streams(self.store, frames, self.digest, features, device)
+            extensions.send_streams(self.store, frames, self.digest, features,
+                                    message.get("extensions", {}), relay=True, skip=device)
 
 
 class DesktopSync:
@@ -535,7 +547,10 @@ class DesktopSync:
     def _exchange(self, frames, digest, token, upload: bool) -> bool:
         status = self.store.device_status()
         icons = status.pop("icons")
+        with self.store._connect() as conn:
+            known = extensions.cursors(conn, digest)
         frames.send({"type": "sync", "v": VERSION, "token": token, "device": status,
+                     "features": list(extensions.FEATURES), "extensions": known,
                      "cursors": self.store.cursors(hub=digest),
                      "icon_cursors": self.store.icon_revisions(hub=digest)})
         reply = frames.receive()
@@ -566,6 +581,11 @@ class DesktopSync:
                 return False
             kind = part.get("type")
             if kind == "end":
+                features = extensions.negotiate(extensions.FEATURES, reply.get("features"))
+                if features:
+                    extensions.send_streams(self.store, frames, digest, features,
+                                            reply.get("extensions", {}), upload=upload)
+                    extensions.receive_streams(self.store, frames, digest, features)
                 limit = BATCH_SIZE * BATCHES_PER_STREAM
                 return any(count >= limit for count in (*outgoing.values(), *incoming.values()))
             if kind == "device":
