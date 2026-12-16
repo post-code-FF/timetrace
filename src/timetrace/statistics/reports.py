@@ -1,7 +1,6 @@
 """Reports use exact milliseconds throughout. Only the UI rounds them."""
 import time
 from collections import Counter, defaultdict
-from datetime import timedelta
 
 from .intervals import duration, grouped, sources, union
 from .periods import DAY, Query, compare_bounds, local, split_days
@@ -71,7 +70,7 @@ def summary(conn, query: Query, now_ms, *, cached=True):
             if device in row["devices"]:
                 continue
             spans = apps[device, app]
-            spans = list(union(spans)) if runtime else spans
+            spans = list(union(spans))
             parts.extend(spans)
             row["devices"][device] = dict(
                 **devices.get(device, {"name": "Этот компьютер", "os": "local"}),
@@ -95,6 +94,7 @@ def summary(conn, query: Query, now_ms, *, cached=True):
             known = state == _combine(prior_states) == "full"
             row["previous"] = _comparison(total, before, known)
         selected.append(row)
+    presence = duration(clip(active, left, right))
     total = _sum(selected, "appsMs")
     comparison = None
     if previous:
@@ -102,10 +102,10 @@ def summary(conn, query: Query, now_ms, *, cached=True):
         comparison = _comparison(total or 0, before,
                                  all(r["previous"]["deltaMs"] is not None for r in selected))
     if query.preset == "all":
-        left = min((a for a, _ in active), default=next(
-            (a for spans in apps.values() for a, _ in spans), right))
+        left = min(min((a for a, _ in active), default=right),
+                   min((a for spans in apps.values() for a, _ in spans), default=right))
     days = max(1, (local(right-1, query.tz).date()-local(left, query.tz).date()).days+1)
-    return dict(appsMs=total, presenceMs=duration(clip(active, left, right)),
+    return dict(appsMs=total, presenceMs=presence,
                 lifetimeMs=_sum(selected, "lifetimeMs"), previous=comparison,
                 averageMs=None if total is None else round(total/days),
                 coverage=_combine(r["coverage"] for r in selected),

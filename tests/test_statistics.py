@@ -142,3 +142,24 @@ def test_cached_live_and_late_close(tmp_path):
         assert summary(db, query, 2*DAY) == summary(db, query, 2*DAY, cached=False)
     assert summary(db, Query(0, 2*DAY, "UTC"), 2*DAY)["appsMs"] == 3*H
     store.close()
+
+
+def test_completed_month_compares_entire_previous_month():
+    query = Query(*bounds("month", date(2025, 2, 1), "UTC"), "UTC", preset="month")
+    assert compare_bounds(query, query.end_ms) == bounds("month", date(2025, 1, 1), "UTC")
+
+
+def test_cache_overlap_and_coverage_without_runs(db):
+    add_app(db)
+    focus(db, "game", H, 3*H)
+    focus(db, "game", 2*H, 4*H)
+    db.execute("INSERT INTO game_coverage SELECT value,1,'game',0,?,?,1 FROM sync_settings WHERE key='id'",
+               (DAY*3, DAY*3))
+    db.commit()
+    assert summary(db, Q, DAY)["appsMs"] == 3*H
+    for zone in ("UTC", "Asia/Barnaul"):
+        while rebuild_chunk(db, 3, zone):
+            pass
+        for mode in ("screen", "runtime"):
+            query = Query(0, DAY*3, zone, game_mode=mode)
+            assert summary(db, query, DAY*3) == summary(db, query, DAY*3, cached=False)

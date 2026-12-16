@@ -3,7 +3,7 @@ import json
 from collections import defaultdict
 
 from .intervals import intervals, sources, union
-from .periods import DAY, local, midnight, split_days
+from .periods import DAY, compare_bounds, local, midnight, split_days
 
 
 def _zone(conn):
@@ -25,9 +25,10 @@ def rebuild_chunk(conn, limit, tz="UTC"):
             conn.execute("DELETE FROM daily_totals")
             conn.execute("INSERT OR REPLACE INTO sync_settings VALUES('rollup_zone',?)", (tz,))
             _seed(conn)
-            conn.execute("""INSERT INTO dirty_ranges(device,start_ts,end_ts)
-                SELECT device,min(start_ts),max(end_ts) FROM game_runs
-                WHERE end_ts IS NOT NULL GROUP BY device""")
+            for table in ("game_runs", "game_coverage"):
+                conn.execute(f"""INSERT INTO dirty_ranges(device,start_ts,end_ts)
+                    SELECT device,min(start_ts),max(end_ts) FROM {table}
+                    WHERE end_ts>start_ts GROUP BY device""")
     stamp, first, last = conn.execute(
         "SELECT max(revision),min(start_ts),max(end_ts) FROM dirty_ranges").fetchone()
     if stamp is None:
@@ -45,7 +46,7 @@ def rebuild_chunk(conn, limit, tz="UTC"):
     for key, parts in totals.items():
         merged = list(union(parts))
         rows.append((*key, tz, sum(b-a for a, b in merged), merged[0][0], merged[-1][1],
-                     stamp, json.dumps(merged) if key[2] != "a" else None))
+                     stamp, json.dumps(merged) if key[2] != "a" or len(merged)>1 else None))
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         if _zone(conn) != tz or conn.execute(
@@ -68,7 +69,6 @@ def summary_intervals(conn, meta, query, now):
     # metrics retain their exact union boundaries.
     partial = set()
     compare = query.start_ms, query.end_ms, now
-    from .periods import compare_bounds
     for edge in (*compare, *(compare_bounds(query, now) or ())):
         day = local(edge, query.tz).date()
         if edge != midnight(day, query.tz):

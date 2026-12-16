@@ -81,6 +81,8 @@ def compare_bounds(query, now_ms):
     previous = datetime.combine(prior, first.timetz())
     if previous >= first:
         previous = first-(end-first)
+    if now_ms >= query.end_ms:
+        return round(previous.timestamp()*1000), query.start_ms
     elapsed = local(min(now_ms, query.end_ms), query.tz) - first
     return (round(previous.timestamp()*1000),
             round(min(first, previous+max(elapsed, timedelta())).timestamp()*1000))
