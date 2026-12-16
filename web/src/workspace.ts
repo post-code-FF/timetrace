@@ -17,7 +17,7 @@ export type Settings = {
   theme: 'dark' | 'light' | 'system'
   accent: string
 }
-export type Status = { recording: boolean; mobile: boolean; progress?: number; incomplete?: boolean }
+export type Status = { localDevice?: string; recording: boolean; mobile: boolean; progress?: number; incomplete?: boolean }
 export type Query = Period & Pick<Settings, 'gameMode' | 'gapMinutes'> & {
   devices: string[]
   category: string | null

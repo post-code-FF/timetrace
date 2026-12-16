@@ -58,8 +58,8 @@ function Facts({ app }: { app: Details }) {
   </section>
 }
 
-export function AppDetails({ appId, query, onBack, children }: {
-  appId: string; query: Query; onBack: () => void; children?: ReactNode
+export function AppDetails({ appId, query, onBack, daily, children }: {
+  appId: string; query: Query; onBack: () => void; daily?: boolean; children?: ReactNode
 }) {
   const { bridge, revision, catalog } = useWorkspace()
   const { data: app, ...load } = useRequest<Details>(bridge, 'app', { ...query, appId }, revision)
@@ -67,8 +67,8 @@ export function AppDetails({ appId, query, onBack, children }: {
   const compare = query.preset !== 'all'
   return <>
     <header className="page-head">
-      <button onClick={onBack}>‹ Назад к статистике</button>
-      <Filters query={query} details />
+      <button onClick={onBack}>‹ Назад {daily?'к таймлайну':'к статистике'}</button>
+      {!daily && <Filters query={query} details />}
     </header>
     {!app ? <LoadState {...load} /> : <article className="stack" aria-label={app.label}>
       <div className="detail-title">

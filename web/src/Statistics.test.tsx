@@ -15,7 +15,7 @@ const browser = { id: 'b', label: 'Браузер', category: 'web', sourceId: '
 const idle = { ...browser, id: 'i', label: 'Архив' }
 const previous = { appsMs: hour, deltaMs: 2 * hour, percent: 200, label: '' }
 
-function setup() {
+async function setup() {
   const calls = vi.fn()
   const settings = { gameMode: 'screen', theme: 'dark', accent: '#9063ff', gapMinutes: 10 }
   const bridge = createBridge(async ({ id, method, params }) => {
@@ -50,11 +50,12 @@ function setup() {
     return { id, result }
   })
   render(<App bridge={bridge} />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Статистика' }))
   return { calls, user: userEvent.setup() }
 }
 
 test('два итога и игровая настройка', async () => {
-  const { user, calls } = setup()
+  const { user, calls } = await setup()
   const metric = (name: string) => screen.getByText(name).parentElement
   await screen.findByText('За устройствами')
   expect(metric('Время в приложениях')).toHaveTextContent('4 ч')
@@ -69,7 +70,7 @@ test('два итога и игровая настройка', async () => {
 })
 
 test('возврат сохраняет фильтры, позицию и сортировку', async () => {
-  const { user, calls } = setup()
+  const { user, calls } = await setup()
   await screen.findByText('Игра')
   await user.selectOptions(screen.getByLabelText('Категория'), 'games')
   await user.click(screen.getByRole('button', { name: 'Дом' }))
@@ -89,7 +90,7 @@ test('возврат сохраняет фильтры, позицию и сор
 })
 
 test('карточка, распределение, графики и история сессий', async () => {
-  const { user, calls } = setup()
+  const { user, calls } = await setup()
   await user.click(await screen.findByText('Игра'))
   const details = await screen.findByRole('article', { name: 'Игра' })
   const card = within(details)
@@ -107,7 +108,7 @@ test('карточка, распределение, графики и истор
 })
 
 test('библиотека и поиск включают приложения с нулём за период', async () => {
-  const { user } = setup()
+  const { user } = await setup()
   await screen.findByText('Игра')
   expect(screen.queryByText('Архив')).toBeNull()
   await user.type(screen.getByRole('searchbox'), 'арх')

@@ -1,4 +1,4 @@
-"""Versioned, read-only GNOME Shell bridge; persistent Qt D-Bus connection.
+"""Versioned, read-only GNOME Shell bridge; persistent D-Bus connection.
 
 The bundled extension is installed and enabled when tracking starts in GNOME 51.
 Snapshot replay covers notification loss; an unavailable bridge fails closed
@@ -60,34 +60,22 @@ class EventStream:
 
 class GnomeSessionBackend:
     def __init__(self):
-        from PySide6.QtCore import QObject, QTimer, SLOT, Slot
-        from PySide6.QtDBus import QDBusConnection
-        self._bus = QDBusConnection.sessionBus()
+        from .session_bus import SnapshotLoop, MatchRule, DBusAddress, new_method_call
+        address = DBusAddress(PATH, bus_name=SERVICE, interface=INTERFACE)
+        self._loop = SnapshotLoop(
+            lambda: new_method_call(address, "GetEvents", "s", (self._stream.cursor,)),
+            self._reply, 1, MatchRule(type="signal", interface=INTERFACE, path=PATH, member="Changed"))
         self._stream = EventStream()
-        self._connection_name = None
         self._last_seen = time.monotonic()
         self._window = None
         self._fullscreen = None
         self._presence = None
         self._threshold = 300_000
-        self._pending = None
         self._stopped = True
         self._unavailable = False
         self._last_state = None
         self._fullscreen_supported = False
         self.extension_notice = None
-        outer = self
-
-        class Receiver(QObject):
-            @Slot()
-            def changed(self):
-                outer._poll()
-
-        self._receiver = Receiver()
-        self._slot = SLOT("changed()")
-        self._timer = QTimer(self._receiver)
-        self._timer.setInterval(1000)
-        self._timer.timeout.connect(self._poll)
 
     def start_presence_monitor(self, threshold_ms: int, callback: Callable):
         self._threshold = threshold_ms
@@ -107,38 +95,18 @@ class GnomeSessionBackend:
             log.warning(self.extension_notice)
         self._window = on_window_changed
         self._stopped = False
-        if not self._bus.connect(SERVICE, PATH, INTERFACE, "Changed", self._receiver, self._slot):
-            log.warning("GNOME D-Bus signal subscription failed; using snapshot polling")
-        self._timer.start()
-        self._poll()
+        self._loop.start()
 
     def _poll(self):
-        if self._stopped or self._pending is not None:
-            return
-        from PySide6.QtDBus import QDBusConnection, QDBusMessage, QDBusPendingCallWatcher
-        if not self._bus.isConnected():
-            if self._connection_name:
-                QDBusConnection.disconnectFromBus(self._connection_name)
-            self._connection_name = f"timetrace-{id(self)}"
-            self._bus = QDBusConnection.connectToBus(
-                QDBusConnection.BusType.SessionBus, self._connection_name)
-            self._bus.connect(SERVICE, PATH, INTERFACE, "Changed", self._receiver, self._slot)
-        msg = QDBusMessage.createMethodCall(SERVICE, PATH, INTERFACE, "GetEvents")
-        msg.setArguments([self._stream.cursor])
-        watcher = QDBusPendingCallWatcher(self._bus.asyncCall(msg, 1500), self._receiver)
-        self._pending = watcher
-        watcher.finished.connect(self._reply)
+        self._loop.pending.set()
 
-    def _reply(self, watcher):
-        from PySide6.QtDBus import QDBusMessage
-        self._pending = None
+    def _reply(self, args):
         try:
             if self._stopped:
                 return
-            reply = watcher.reply()
-            if reply.type() == QDBusMessage.MessageType.ErrorMessage:
-                raise RuntimeError(f"{reply.errorName()}: {reply.errorMessage()}")
-            for e in self._stream.decode(reply.arguments()[0]):
+            if len(args) != 1:
+                raise RuntimeError("GNOME bridge unavailable")
+            for e in self._stream.decode(args[0]):
                 self._accept(e)
                 self._last_seen = time.monotonic()
             if time.monotonic() - self._last_seen > 3:
@@ -164,8 +132,6 @@ class GnomeSessionBackend:
                     self._presence(False, True, ts)
                 if self._window:
                     self._window("", None, ts)
-        finally:
-            watcher.deleteLater()
 
     def _accept(self, e):
         self._fullscreen_supported = "fullscreen" in e
@@ -193,10 +159,5 @@ class GnomeSessionBackend:
 
     def stop(self):
         self._stopped = True
-        self._timer.stop()
-        self._bus.disconnect(SERVICE, PATH, INTERFACE, "Changed", self._receiver, self._slot)
+        self._loop.stop()
         self._window = self._presence = self._fullscreen = None
-        if self._connection_name:
-            from PySide6.QtDBus import QDBusConnection
-            QDBusConnection.disconnectFromBus(self._connection_name)
-            self._connection_name = None

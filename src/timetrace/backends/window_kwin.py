@@ -3,9 +3,7 @@ import time
 from importlib import resources
 from typing import Callable, Protocol
 
-from PySide6.QtCore import ClassInfo, QObject, Slot
-from PySide6.QtDBus import QDBusAbstractAdaptor
-
+from .session_bus import ScriptLoader, WindowService
 
 class KWinScriptLoader(Protocol):
     def load_and_start(self, script_path: str) -> int: ...
@@ -86,67 +84,6 @@ class TimeTraceDBusService(Protocol):
     def unregister(self) -> None: ...
 
 
-@ClassInfo(**{"D-Bus Interface": "org.timetrace.ActiveWindow"})
-class _TimeTraceDBusAdaptor(QDBusAbstractAdaptor):
-    """QDBusAbstractAdaptor exposing ReportActiveWindow on the
-    org.timetrace.ActiveWindow D-Bus interface.
-
-    NOTE (found during live QtDBus verification on a real KDE Wayland
-    session bus, see task-12-report.md): registering a *plain* QObject
-    with QDBusConnection.RegisterOption.ExportAllSlots does NOT expose the
-    slot under the interface name you'd expect. Qt instead synthesizes an
-    interface name like "local.py.<module>.<ClassName>" from the object's
-    Python module/class, so a caller targeting "org.timetrace.ActiveWindow"
-    (as the bundled KWin script's callDBus() does) gets no such interface
-    and the call silently fails. Subclassing QDBusAbstractAdaptor and
-    attaching an explicit @ClassInfo("D-Bus Interface", ...) is what
-    actually produces the "org.timetrace.ActiveWindow" interface, and the
-    parent QObject must then be registered with ExportAdaptors (not
-    ExportAllSlots). This was confirmed against the real session bus with
-    qdbus introspection and a live ReportActiveWindow call.
-    """
-
-    def __init__(self, parent: QObject, on_report: Callable[..., None]) -> None:
-        super().__init__(parent)
-        self._on_report = on_report
-
-    @Slot(str, str, int)
-    def ReportActiveWindow(self, resource_class: str, title: str, pid: int) -> None:
-        self._on_report(resource_class, title, pid)
-
-    @Slot(str, str, int, bool)
-    def ReportWindowState(self, resource_class: str, title: str, pid: int, fullscreen: bool) -> None:
-        self._on_report(resource_class, title, pid, fullscreen)
-
-
-class QtTimeTraceDBusService:
-    """Registers org.timetrace.App on the session bus and exposes
-    /ActiveWindow with legacy ReportActiveWindow(ssi) and ReportWindowState(ssib)."""
-
-    def __init__(self) -> None:
-        from PySide6.QtDBus import QDBusConnection
-
-        self._bus = QDBusConnection.sessionBus()
-        self._target: QObject | None = None
-        self._adaptor: _TimeTraceDBusAdaptor | None = None
-
-    def register(self, on_report: Callable[..., None]) -> None:
-        from PySide6.QtDBus import QDBusConnection
-
-        self._target = QObject()
-        self._adaptor = _TimeTraceDBusAdaptor(self._target, on_report)
-        self._bus.registerService("org.timetrace.App")
-        self._bus.registerObject(
-            "/ActiveWindow", self._target, QDBusConnection.RegisterOption.ExportAdaptors
-        )
-
-    def unregister(self) -> None:
-        self._bus.unregisterObject("/ActiveWindow")
-        self._bus.unregisterService("org.timetrace.App")
-        self._adaptor = None
-        self._target = None
-
-
 def _bundled_script_path() -> str:
     return str(
         resources.files("timetrace.assets.kwin_script.contents.code") / "main.js"
@@ -159,8 +96,8 @@ class KWinScriptActiveWindowBackend:
         dbus_service: TimeTraceDBusService | None = None,
         script_loader: KWinScriptLoader | None = None,
     ) -> None:
-        self._service = dbus_service or QtTimeTraceDBusService()
-        self._loader = script_loader or QtKWinScriptLoader()
+        self._service = dbus_service or WindowService()
+        self._loader = script_loader or ScriptLoader()
         self._script_id: int | None = None
         self._on_fullscreen = None
 
@@ -175,7 +112,11 @@ class KWinScriptActiveWindowBackend:
                 self._on_fullscreen(fullscreen, ts)
 
         self._service.register(on_report)
-        self._script_id = self._loader.load_and_start(_bundled_script_path())
+        try:
+            self._script_id = self._loader.load_and_start(_bundled_script_path())
+        except Exception:
+            self._service.unregister()
+            raise
 
     def stop(self) -> None:
         if self._script_id is not None:

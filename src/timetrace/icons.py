@@ -113,3 +113,38 @@ def app_icon():
     if icon_file.is_file():
         return QIcon(str(icon_file))
     return QIcon.fromTheme("timetrace")
+
+
+def icon_png(resource_class: str, size: int = 128) -> bytes:
+    """Decode bounded local raster icons only. Never resolve a path from the UI."""
+    from io import BytesIO
+    from PIL import Image
+    from timetrace.app_names import steam_icon_name
+
+    if type(size) is not int or not 1 <= size <= 128 or not resource_class:
+        return b""
+    entry = find_desktop_entry(resource_class)
+    key = (icon_name_from_desktop_entry(entry) if entry else None) or steam_icon_name(resource_class)
+    name = key or resource_class.removesuffix(".desktop")
+    paths = []
+    if key and Path(key).is_absolute():
+        paths.append(Path(key))
+    elif name not in ("", ".", "..") and "/" not in name and "\\" not in name:
+        for directory in data_dirs():
+            for n in (128, 256, 96, 64, 48, 32, 512):
+                paths.append(directory / f"icons/hicolor/{n}x{n}/apps" / (name+".png"))
+            paths.append(directory / "pixmaps" / (name+".png"))
+    for path in paths:
+        try:
+            if not path.is_file() or path.stat().st_size > 4_194_304:
+                continue
+            with Image.open(path, formats=("PNG", "ICO", "WEBP", "JPEG")) as img:
+                if max(img.size) > 2048:
+                    continue
+                img.thumbnail((size, size))
+                buf = BytesIO()
+                img.convert("RGBA").save(buf, "PNG")
+                return buf.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+    return b""

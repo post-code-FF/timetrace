@@ -15,15 +15,12 @@ log = logging.getLogger(__name__)
 
 
 def kwin_available():
-    from PySide6.QtDBus import QDBusConnection
-    interface = QDBusConnection.sessionBus().interface()
-    if interface is None:
+    from .session_bus import compositor, open_dbus_router
+    try:
+        with open_dbus_router() as router:
+            return compositor(router) is not None
+    except (OSError, RuntimeError, TimeoutError, KeyError):
         return False
-    for name in ("org.kde.KWin", "org.ukui.KWin"):
-        reply = interface.isServiceRegistered(name)
-        if reply.isValid() and reply.value():
-            return True
-    return False
 
 
 def select_window_backend(desktop: DesktopEnv, session: SessionType) -> ActiveWindowBackend:

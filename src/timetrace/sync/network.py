@@ -59,32 +59,22 @@ def token_hash(token) -> str | None:
     return None
 
 
-def local_ipv4_addresses() -> list[str]:
-    from PySide6.QtNetwork import QNetworkInterface
+def _addresses():
+    import psutil
+    states = psutil.net_if_stats()
+    for name, entries in psutil.net_if_addrs().items():
+        if name in states and states[name].isup:
+            for entry in entries:
+                if entry.family == socket.AF_INET and not ipaddress.ip_address(entry.address).is_loopback:
+                    yield entry
 
-    addresses = set()
-    for interface in QNetworkInterface.allInterfaces():
-        if not interface.flags() & QNetworkInterface.IsUp:
-            continue
-        if interface.flags() & QNetworkInterface.IsLoopBack:
-            continue
-        for address in interface.addressEntries():
-            if ipv4 := address.ip().toIPv4Address():
-                addresses.add(str(ipaddress.IPv4Address(ipv4)))
-    return sorted(addresses)
+
+def local_ipv4_addresses() -> list[str]:
+    return sorted({a.address for a in _addresses()})
 
 
 def broadcast_addresses() -> list[str]:
-    from PySide6.QtNetwork import QNetworkInterface
-
-    addresses = {"255.255.255.255"}
-    for interface in QNetworkInterface.allInterfaces():
-        if not interface.flags() & QNetworkInterface.IsUp:
-            continue
-        for address in interface.addressEntries():
-            if ipv4 := address.broadcast().toIPv4Address():
-                addresses.add(str(ipaddress.IPv4Address(ipv4)))
-    return sorted(addresses)
+    return sorted({"255.255.255.255"} | {a.broadcast for a in _addresses() if a.broadcast})
 
 
 def discover(expected: str, port: int, *, exact: bool) -> list[tuple[str, int]]:

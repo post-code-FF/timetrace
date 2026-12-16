@@ -24,14 +24,10 @@ SNAPSHOT_SCRIPT = """(() => {
 
 class CinnamonSessionBackend:
     def __init__(self):
-        from PySide6.QtCore import QObject, QTimer
-        from PySide6.QtDBus import QDBusConnection
-        self._bus = QDBusConnection.sessionBus()
-        self._owner = QObject()
-        self._timer = QTimer(self._owner)
-        self._timer.setInterval(500)
-        self._timer.timeout.connect(self._poll)
-        self._pending = None
+        from .session_bus import SnapshotLoop, DBusAddress, new_method_call
+        address = DBusAddress("/org/Cinnamon", bus_name="org.Cinnamon", interface="org.Cinnamon")
+        self._loop = SnapshotLoop(lambda: new_method_call(address, "Eval", "s", (SNAPSHOT_SCRIPT,)),
+                                  self._reply, .5)
         self._stopped = True
         self._window = self._presence = self._fullscreen = None
         self._threshold = 300_000
@@ -50,35 +46,18 @@ class CinnamonSessionBackend:
     def start(self, on_window_changed):
         self._window = on_window_changed
         self._stopped = False
-        self._timer.start()
-        self._poll()
+        self._loop.start()
 
-    def _poll(self):
-        if self._stopped or self._pending is not None:
-            return
-        from PySide6.QtDBus import QDBusMessage, QDBusPendingCallWatcher
-        message = QDBusMessage.createMethodCall("org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "Eval")
-        message.setArguments([SNAPSHOT_SCRIPT])
-        watcher = QDBusPendingCallWatcher(self._bus.asyncCall(message, 1000), self._owner)
-        self._pending = watcher
-        watcher.finished.connect(self._reply)
-
-    def _reply(self, watcher):
-        from PySide6.QtDBus import QDBusMessage
-        self._pending = None
+    def _reply(self, args):
         try:
             if self._stopped:
                 return
-            reply = watcher.reply()
-            args = reply.arguments()
-            if reply.type() == QDBusMessage.MessageType.ErrorMessage or len(args) != 2 or args[0] is not True:
+            if len(args) != 2 or args[0] is not True:
                 raise ValueError("Cinnamon snapshot unavailable")
             self._accept(json.loads(args[1]))
             self.extension_notice = None
         except Exception:
             self._unavailable()
-        finally:
-            watcher.deleteLater()
 
     def _accept(self, snapshot):
         if (not isinstance(snapshot, dict)
@@ -108,5 +87,5 @@ class CinnamonSessionBackend:
 
     def stop(self):
         self._stopped = True
-        self._timer.stop()
+        self._loop.stop()
         self._window = self._presence = self._fullscreen = None

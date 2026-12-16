@@ -84,7 +84,7 @@ def test_restarted_shell_marks_unobserved_gap():
     assert event['gap_since'] == 1000
 
 
-def test_start_installs_bundled_extension(qtbot, tmp_path, monkeypatch):
+def test_start_installs_bundled_extension(tmp_path, monkeypatch):
     import subprocess
     from timetrace.backends import gnome_extension
     data_home = tmp_path / 'data'
@@ -121,26 +121,13 @@ def test_reports_fullscreen_separately_from_idle_and_suppresses_it_when_blocked(
     assert fullscreen == [True, False, False, False]
 
 
-def test_old_loaded_extension_keeps_upgrade_notice_until_fullscreen_is_supported(qtbot):
-    from PySide6.QtDBus import QDBusMessage
+def test_old_loaded_extension_keeps_upgrade_notice_until_fullscreen_is_supported():
     backend = GnomeSessionBackend()
     backend._stopped = False
     backend.extension_notice = 'Выйдите из сеанса GNOME и войдите снова.'
 
-    class Reply:
-        def __init__(self, payload):
-            self.payload = payload
-        def reply(self):
-            return self
-        def type(self):
-            return QDBusMessage.MessageType.ReplyMessage
-        def arguments(self):
-            return [self.payload]
-        def deleteLater(self):
-            pass
-
-    backend._reply(Reply(packet()))
+    backend._reply((packet(),))
     assert backend.extension_notice and 'GNOME' in backend.extension_notice
-    backend._reply(Reply(packet(seq=2, fullscreen=False)))
+    backend._reply((packet(seq=2, fullscreen=False),))
     assert backend.extension_notice is None
     backend.stop()

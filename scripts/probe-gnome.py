@@ -7,7 +7,6 @@ import resource
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QTimer
 from timetrace.backends.session_gnome import GnomeSessionBackend
 from timetrace.backends.idle_base import NullIdleBackend
 from timetrace.backends.sleep_monitor import SleepMonitor
@@ -24,24 +23,15 @@ db = a.output / 'probe.db'
 if db.exists():
     parser.error(f'Refusing to reuse {db}')
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s %(levelname)s %(message)s')
-app = QCoreApplication([])
 store = Store(db)
 backend = GnomeSessionBackend()
 c = TrackingCoordinator(store, NullIdleBackend(), backend, a.idle_seconds*1000,
                         sleep_backend=SleepMonitor())
 c.start()
-tick = QTimer()
-tick.timeout.connect(c.process_pending_events)
-tick.start(50)
-checkpoint = QTimer()
-checkpoint.timeout.connect(c.checkpoint)
-checkpoint.start(1000)
 started = time.time()
 cpu_start = time.process_time()
 
 def finish():
-    tick.stop()
-    checkpoint.stop()
     c.stop()
     ended = int(time.time()*1000)
     rows = store.app_intervals_for_day(0, ended+1, ended)
@@ -59,7 +49,14 @@ def finish():
     (a.output / 'report.json').write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2), flush=True)
     store.close()
-    app.quit()
 
-QTimer.singleShot(a.seconds*1000, finish)
-raise SystemExit(app.exec())
+try:
+    last = time.monotonic()
+    while time.time()-started < a.seconds:
+        c.process_pending_events()
+        if time.monotonic()-last >= 1:
+            c.checkpoint()
+            last = time.monotonic()
+        time.sleep(.05)
+finally:
+    finish()

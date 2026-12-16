@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { createBridge, type Event, type Reply } from './bridge'
 import './theme.css'
+import './daily.css'
 
 const bridge = createBridge(request => invoke<Reply>('request', { request }))
 

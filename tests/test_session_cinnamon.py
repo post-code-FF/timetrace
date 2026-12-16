@@ -3,7 +3,7 @@ import pytest
 from timetrace.backends.session_cinnamon import CinnamonSessionBackend
 
 
-def test_idle_fullscreen_lock_and_failure_gate_foreground(qtbot):
+def test_idle_fullscreen_lock_and_failure_gate_foreground():
     backend = CinnamonSessionBackend()
     windows, presence, fullscreen = [], [], []
     backend._window = lambda app, title, ts: windows.append((app, title))
@@ -27,7 +27,7 @@ def test_idle_fullscreen_lock_and_failure_gate_foreground(qtbot):
 
 
 @pytest.mark.parametrize("change", [{"idle_ms": -1}, {"idle_ms": "0"}, {"locked": 1}, {"app_id": None}])
-def test_invalid_idle_or_snapshot_cannot_charge_active_time(qtbot, change):
+def test_invalid_idle_or_snapshot_cannot_charge_active_time(change):
     backend = CinnamonSessionBackend()
     data = dict(app_id="app", title="", fullscreen=False, idle_ms=0, locked=False)
     with pytest.raises(ValueError):

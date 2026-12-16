@@ -1,3 +1,5 @@
+import { Timeline } from './pages/Timeline'
+import { Navigation, type Page, sections } from './components/Navigation'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { type Bridge } from './bridge'
 import { period } from './format'
@@ -24,7 +26,10 @@ function accentStyle(value: string) {
 export function App({ bridge }: { bridge: Bridge }) {
   const [revision, setRevision] = useState(0)
   const [statusVersion, setStatusVersion] = useState(0)
-  const [route, setRoute] = useState<'stats' | `app/${string}`>('stats')
+  const [page, setPage] = useState<Page>('timeline')
+  const [detail, setDetail] = useState<string>()
+  const [day, setDay] = useState(() => period('today'))
+  const [chosen,setChosen] = useState<string[]>()
   const [filters, setFilters] = useState(() => ({
     ...period('last14'), devices: [] as string[], category: null as string | null, tags: [] as string[],
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -49,19 +54,24 @@ export function App({ bridge }: { bridge: Bridge }) {
   function openApp(id: string) {
     scroll.current = main.current?.scrollTop || 0
     source.current = document.activeElement as HTMLElement
-    setRoute(`app/${id}`)
+    setDetail(id)
   }
-  function back() { setRoute('stats') }
+  function back() { setDetail(undefined) }
+  function go(next:Page) {
+    if (page !== next) { scroll.current = 0; source.current = null }
+    setPage(next)
+    back()
+  }
   useLayoutEffect(() => {
     if (!main.current) return
-    if (route === 'stats') {
+    if (!detail) {
       source.current?.focus({ preventScroll: true })
       main.current.scrollTop = scroll.current
     } else {
       main.current.scrollTop = 0
       main.current.focus({ preventScroll: true })
     }
-  }, [route])
+  }, [detail,page])
 
   if (!catalog || !settings || !status) {
     const failed = [catalogResult, settingsResult, statusResult].find(r => r.error)
@@ -78,28 +88,23 @@ export function App({ bridge }: { bridge: Bridge }) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить настройку')
     }
   }
-  const chooseDevice = (devices: string[]) => { updateQuery({ devices }); back() }
-  return <WorkspaceContext.Provider value={{ bridge, revision, refresh, settings, saveSettings, catalog, status, updateQuery }}>
+  const daily: Query = { ...query, ...day, category:null, tags:[],
+    devices: chosen ?? (status.localDevice ? [status.localDevice] : []) }
+  const isDay = page === 'timeline' && !detail
+  const change = (patch:Partial<Query>) => {
+    if (isDay && patch.devices) setChosen(patch.devices)
+    else updateQuery(patch)
+  }
+  const chooseDevice = (devices: string[]) => {
+    if (page === 'timeline') setChosen(devices)
+    else updateQuery({devices})
+    go(page === 'timeline' ? 'timeline' : 'stats')
+  }
+  return <WorkspaceContext.Provider value={{ bridge, revision, refresh, settings, saveSettings, catalog, status, updateQuery:change }}>
     <div className="shell" data-theme={settings.theme} style={accentStyle(settings.accent)}>
-      <aside>
-        <div className="brand">
-          <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
-            <rect width="34" height="34" rx="10" fill="var(--accent)" />
-            <path d="M7 18h5l3-9 5 16 2-10 2 3h3" stroke="var(--on-accent)" fill="none" strokeWidth="2.6"
-              strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          TimeTrace
-        </div>
-        <nav><button aria-current="page" onClick={back}>Статистика</button></nav>
-        <div className="sidebar-devices">
-          <h3>Устройства</h3>
-          <button onClick={() => chooseDevice([])} aria-pressed={!query.devices.length}><i />Все устройства</button>
-          {catalog.devices.map(device => <button key={device.id} onClick={() => chooseDevice([device.id])}
-            aria-pressed={query.devices.includes(device.id)}><i />{device.name}</button>)}
-        </div>
-      </aside>
+      <Navigation page={page} go={go} choose={chooseDevice} devices={page==='timeline'?daily.devices:query.devices}/>
       <main ref={main} tabIndex={-1} onKeyDown={e => {
-        if (route !== 'stats' && e.key === 'Escape' && !e.defaultPrevented) back()
+        if (detail && e.key === 'Escape' && !e.defaultPrevented) back()
       }}>
         <div className="content stack">
           {error && <div role="alert" className="notice">{error} <button onClick={() => setError('')}>Закрыть</button></div>}
@@ -108,10 +113,12 @@ export function App({ bridge }: { bridge: Bridge }) {
           {status.incomplete && <div className="notice">Синхронизация ещё не завершена</div>}
           {status.progress != null && status.progress < 1 &&
             <div role="status">Обработка истории <progress max={1} value={status.progress} /></div>}
-          <div className="stack" hidden={route !== 'stats'}>
-            <Statistics query={query} onOpen={openApp} />
+          <div className="stack" hidden={!!detail}>
+            {page === 'timeline' ? <Timeline query={daily} onOpen={openApp}
+              onDay={date=>setDay(period('custom',date))}/> :
+              page === 'stats' ? <Statistics query={query} onOpen={openApp}/> : <h1>{sections[page]}</h1>}
           </div>
-          {route !== 'stats' && <AppDetails appId={route.slice(4)} query={query} onBack={back} />}
+          {detail && <AppDetails appId={detail} query={page==='timeline'?daily:query} onBack={back} daily={page==='timeline'} />}
         </div>
       </main>
     </div>
