@@ -12,11 +12,13 @@ class GameTracker:
         self.previous = {}
 
     def observe(self, now_ms: int, observations: list[ProcessObservation], complete: bool) -> None:
-        known = set(self.sources()) if complete else set()
+        known = set(self.sources())
         current = defaultdict(set)
         for item in observations:
             if item.source_id in known:
                 current[item.source_id].add((item.pid, item.started_ms))
+        if not complete:
+            known.intersection_update(current)
         with self.store.transaction():
             for source, identities in self.previous.items():
                 if identities.isdisjoint(current.get(source, ())):

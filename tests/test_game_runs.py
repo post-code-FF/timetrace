@@ -94,3 +94,29 @@ def test_coordinator_drops_sample_taken_before_wake(store):
     monitor.emit(130, [GAME], True)
     core.stop()
     assert runs(store) == [(5, 10), (130, 200)]
+
+
+def test_proton_and_denied_snapshot(monkeypatch, store):
+    import psutil
+    from timetrace.backends.game_processes import snapshot
+
+    games = {"steam_app_99": "game", "quest.exe": "wine"}
+    assert match_process("/usr/bin/python3", ["python3", "proton", "run", "quest.exe"], "99", games) is None
+
+    class Invisible:
+        def name(self):
+            return "wine64"
+
+        def exe(self):
+            return "/bin/wine64"
+
+        def cmdline(self):
+            raise psutil.AccessDenied(1)
+
+    monkeypatch.setattr(psutil, "process_iter", lambda: [Invisible()])
+    assert snapshot(games) == ([], False)
+    tracker = GameTracker(store, lambda: {"game", "wine"})
+    tracker.observe(0, [GAME], True)
+    tracker.observe(10, [GAME], False)
+    tracker.observe(20, [], False)
+    assert runs(store) == [(0, 10)]

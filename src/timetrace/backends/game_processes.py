@@ -1,5 +1,7 @@
 """Read candidate processes locally. Only confirmed game identities leave this module."""
 import ntpath
+import os
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass
@@ -20,7 +22,8 @@ def match_process(exe, args, steam_id, games):
         name = next((ntpath.basename(s).casefold() for s in args[1:]
                      if s.casefold().endswith(".exe")), "")
     stem = name.removesuffix(".exe")
-    if (not name or stem in {"steam", "proton", "wineserver", "explorer", "services",
+    if (not name or stem.startswith(("python", "proton"))
+            or stem in {"bash", "sh", "env", "bwrap", "reaper", "gamemoderun", "steam", "proton", "wineserver", "explorer", "services",
                              "winedevice", "rpcss", "conhost", "svchost", "plugplay",
                              "pressure-vessel", "steam-runtime-supervisor", "steamservice"}
             or any(part in stem for part in ("launcher", "helper", "updater", "crash",
@@ -41,6 +44,9 @@ def snapshot(games):
     for process in psutil.process_iter():
         name = None
         try:
+            # Ignore other users' and system processes before reading metadata.
+            if hasattr(os, "getuid") and hasattr(process, "uids") and process.uids().real != os.getuid():
+                continue
             name = process.name()
             if not name:
                 continue
@@ -48,20 +54,23 @@ def snapshot(games):
                 exe = process.exe() or name
             except psutil.AccessDenied:
                 exe = name
+                if any(ntpath.basename(key) == name.casefold() for key in games):
+                    complete = False
             args = process.cmdline() if name.lower().startswith("wine") else []
             steam_id = None
             if steam:
                 try:
                     steam_id = process.environ().get("SteamAppId")
                 except (psutil.AccessDenied, NotImplementedError):
-                    pass
+                    if name.lower().endswith(".exe") or name.lower().startswith("wine"):
+                        complete = False
             source = match_process(exe, args, steam_id, games)
             if source:
                 result.append(ProcessObservation(process.pid, int(process.create_time()*1000), source))
         except psutil.NoSuchProcess:
             continue
         except psutil.AccessDenied:
-            if name and name.casefold() in games:
+            if not name or name.casefold() in games or name.lower().startswith("wine"):
                 complete = False
     return result, complete
 
@@ -77,7 +86,7 @@ class GameMonitor:
                 ts = time.time_ns() // 1_000_000
                 try:
                     observed, complete = snapshot(self.candidates())
-                except (OSError, psutil.Error, RuntimeError):
+                except (OSError, sqlite3.Error, psutil.Error, RuntimeError):
                     observed, complete = [], False
                 callback(ts, observed, complete)
                 self.done.wait(5)
