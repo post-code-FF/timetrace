@@ -1,0 +1,156 @@
+"""Upgrade all owners of the shared SQLite file before either starts writing."""
+import sqlite3
+import tempfile
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracking_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS presence_intervals (
+    id INTEGER PRIMARY KEY,
+    state TEXT NOT NULL CHECK(state IN ('active', 'idle', 'sleep')),
+    start_ts INTEGER NOT NULL,
+    end_ts INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS app_intervals (
+    id INTEGER PRIMARY KEY,
+    resource_class TEXT NOT NULL,
+    window_title TEXT,
+    start_ts INTEGER NOT NULL,
+    end_ts INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sync_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_devices (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, os TEXT NOT NULL,
+    observed INTEGER NOT NULL, live TEXT NOT NULL, token_hash TEXT, hub TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_icons (
+    device TEXT PRIMARY KEY, catalog TEXT NOT NULL, revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_history (
+    device TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL,
+    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, label TEXT NOT NULL,
+    PRIMARY KEY (device, kind, id)
+);
+CREATE INDEX IF NOT EXISTS sync_history_by_end ON sync_history(device, kind, end_ts);
+CREATE INDEX IF NOT EXISTS apps_time ON app_intervals(start_ts, end_ts);
+CREATE INDEX IF NOT EXISTS presence_time ON presence_intervals(start_ts, end_ts);
+CREATE INDEX IF NOT EXISTS received_time ON sync_history(kind, start_ts, end_ts);
+CREATE TABLE app_sources (
+    source_id TEXT PRIMARY KEY, device TEXT NOT NULL, resource TEXT, label TEXT NOT NULL,
+    auto_category TEXT NOT NULL DEFAULT 'uncategorized', version INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(device,resource)
+);
+CREATE TABLE interval_sources (
+    device TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, source_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(device,kind,id)
+);
+CREATE TABLE dirty_ranges (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
+    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL
+);
+CREATE TABLE daily_totals (
+    device TEXT NOT NULL, source_id TEXT NOT NULL, kind TEXT NOT NULL,
+    day TEXT NOT NULL, tz TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, revision INTEGER NOT NULL,
+    PRIMARY KEY (tz,day,device,kind,source_id)
+);
+CREATE TABLE session_breaks(device TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(device,ts));
+"""
+
+GAME_SCHEMA = """
+CREATE TABLE {table} (
+    device TEXT NOT NULL, id INTEGER NOT NULL, source_id TEXT NOT NULL,
+    start_ts INTEGER NOT NULL, end_ts INTEGER, checkpoint INTEGER NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(device,id)
+);
+CREATE INDEX {table}_time ON {table}(device,start_ts,end_ts);
+CREATE UNIQUE INDEX {table}_open ON {table}(device,source_id) WHERE end_ts IS NULL;
+"""
+
+
+def mark_dirty(conn: sqlite3.Connection, device: str, start_ms: int, end_ms: int) -> None:
+    if end_ms > start_ms:
+        conn.execute("INSERT INTO dirty_ranges(device,start_ts,end_ts) VALUES(?,?,?)",
+                     (device, start_ms, end_ms))
+
+
+def _seed(conn: sqlite3.Connection) -> None:
+    conn.execute("INSERT OR IGNORE INTO sync_settings VALUES ('id', ?)", (uuid.uuid4().hex,))
+    device = conn.execute("SELECT value FROM sync_settings WHERE key='id'").fetchone()[0]
+    # One initial range per owner, independent of the number of records.
+    for owner, start, end in conn.execute("""
+        SELECT device, min(first), max(last) FROM (
+            SELECT ? device,min(start_ts) first,max(end_ts) last FROM app_intervals
+            UNION ALL SELECT ?,min(start_ts),max(end_ts) FROM presence_intervals
+            UNION ALL SELECT device,min(start_ts),max(end_ts) FROM sync_history GROUP BY device
+        ) GROUP BY device HAVING max(last)>min(first)
+    """, (device, device)):
+        mark_dirty(conn, owner, start, end)
+
+
+def _upgrade(conn: sqlite3.Connection) -> None:
+    presence = conn.execute("SELECT sql FROM sqlite_master WHERE name='presence_intervals'").fetchone()
+    widen = presence and "'sleep'" not in presence[0]
+    if widen:
+        conn.execute("ALTER TABLE presence_intervals RENAME TO presence_intervals_old")
+    games = ("game_runs", "game_coverage")
+    # executescript would implicitly commit the caller's transaction.
+    for script in (SCHEMA, *(GAME_SCHEMA.format(table=t) for t in games)):
+        for statement in script.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+    if widen:
+        conn.execute("INSERT INTO presence_intervals SELECT id,state,start_ts,end_ts FROM presence_intervals_old")
+        conn.execute("DROP TABLE presence_intervals_old")
+    _seed(conn)
+    for table in ("app_intervals", "presence_intervals", "sync_history", *games):
+        owner = ("(SELECT value FROM sync_settings WHERE key='id')"
+                 if table in ("app_intervals", "presence_intervals") else "NEW.device")
+        for action in ("INSERT", "UPDATE"):
+            # Live rows are read separately until they have a definitive end.
+            conn.execute(f"""
+                CREATE TRIGGER dirty_{table}_{action} AFTER {action} ON {table}
+                WHEN NEW.end_ts > NEW.start_ts BEGIN
+                    INSERT INTO dirty_ranges(device,start_ts,end_ts)
+                    VALUES({owner},NEW.start_ts,NEW.end_ts);
+                END
+            """)
+
+
+def _backup(path: Path) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".tmp",
+                                     delete=False) as handle:
+        temp = Path(handle.name)
+    try:
+        with closing(sqlite3.connect(path)) as reader, closing(sqlite3.connect(temp)) as dest:
+            reader.backup(dest)
+            if dest.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise sqlite3.DatabaseError("Повреждена резервная копия истории TimeTrace")
+        temp.replace(temp.with_suffix(".bak"))
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def migrate(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=30)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] == VERSION:
+            return
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == VERSION:
+                return
+            if version > VERSION:
+                raise sqlite3.DatabaseError("База требует более новой версии TimeTrace")
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+                _backup(path)
+            _upgrade(conn)
+            conn.execute(f"PRAGMA user_version={VERSION}")

@@ -7,12 +7,12 @@ import platform
 import socket
 import sqlite3
 import sys
-import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+from timetrace.migrations import migrate
 from timetrace.app_names import display_name
 from timetrace.db import AppInterval, PresenceInterval
 
@@ -23,22 +23,6 @@ ICON_ENCODED_SIZE = ICON_SIZE * ICON_SIZE * 4 * 4 // 3
 ICON_PATTERN = re.compile(r"[A-Za-z0-9+/]{" + str(ICON_ENCODED_SIZE) + r"}")
 BATCHES_PER_STREAM = 16
 TABLES = {"p": ("presence_intervals", "state"), "a": ("app_intervals", "resource_class")}
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS sync_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sync_devices (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, os TEXT NOT NULL,
-    observed INTEGER NOT NULL, live TEXT NOT NULL, token_hash TEXT, hub TEXT
-);
-CREATE TABLE IF NOT EXISTS sync_icons (
-    device TEXT PRIMARY KEY, catalog TEXT NOT NULL, revision TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sync_history (
-    device TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL,
-    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, label TEXT NOT NULL,
-    PRIMARY KEY (device, kind, id)
-);
-CREATE INDEX IF NOT EXISTS sync_history_by_end ON sync_history(device, kind, end_ts);
-"""
 
 
 @dataclass(frozen=True)
@@ -113,9 +97,8 @@ def icon_catalog(value) -> dict[str, str]:
 class SyncStore:
     def __init__(self, path: Path, *, name: str | None = None, os_name: str | None = None):
         self.path = Path(path)
+        migrate(self.path)
         with self._connect() as conn:
-            conn.executescript(SCHEMA)
-            conn.execute("INSERT OR IGNORE INTO sync_settings VALUES ('id', ?)", (uuid.uuid4().hex,))
             device_id = conn.execute("SELECT value FROM sync_settings WHERE key='id'").fetchone()[0]
         self.local = Device(device_id, (name or socket.gethostname() or "TimeTrace")[:128],
                             (os_name or platform_name())[:128])
