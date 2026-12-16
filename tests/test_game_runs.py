@@ -120,3 +120,21 @@ def test_proton_and_denied_snapshot(monkeypatch, store):
     tracker.observe(10, [GAME], False)
     tracker.observe(20, [], False)
     assert runs(store) == [(0, 10)]
+
+
+def test_native_steam_visibility(monkeypatch):
+    import psutil
+    from timetrace.backends.game_processes import snapshot
+
+    class Native:
+        def name(self):
+            return "dota2"
+
+        def exe(self):
+            return "/games/dota2"
+
+        def environ(self):
+            raise psutil.AccessDenied(1)
+
+    monkeypatch.setattr(psutil, "process_iter", lambda: [Native()])
+    assert snapshot({"steam_app_99": "game"}) == ([], False)

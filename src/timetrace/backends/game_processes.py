@@ -62,8 +62,7 @@ def snapshot(games):
                 try:
                     steam_id = process.environ().get("SteamAppId")
                 except (psutil.AccessDenied, NotImplementedError):
-                    if name.lower().endswith(".exe") or name.lower().startswith("wine"):
-                        complete = False
+                    complete = False
             source = match_process(exe, args, steam_id, games)
             if source:
                 result.append(ProcessObservation(process.pid, int(process.create_time()*1000), source))
