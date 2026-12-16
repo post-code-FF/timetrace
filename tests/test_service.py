@@ -278,3 +278,18 @@ def test_merge_preview_does_not_double_count_overlapping_runs(tmp_path):
         assert result["result"]["lifetimeMs"] == 300
         assert len(core.dispatch(request("catalog"))["result"]["apps"]) == 2
         assert "error" in core.dispatch(request("catalog", {"previewMerge":dict(preview, sources=[ids[0]]*2)}))
+
+
+def test_invitation_shows_address_and_prevents_parallel_pair(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from timetrace.sync import network
+    monkeypatch.setattr(network, "local_ipv4_addresses", lambda: ["192.0.2.10"])
+    with Core(tmp_path/"data.db", headless=True) as core:
+        core.sync = SimpleNamespace(hub=SimpleNamespace(invite=lambda:"123456"*4, digest="a"*64),
+                                    close=lambda:None, status="")
+        result = core.dispatch(request("sync", {"action":"invite"}))["result"]
+        assert result == {"code":"123456"*4, "addresses":["192.0.2.10"]}
+        core.sync.hub = None
+        core.sync.status = "Подключение…"
+        assert core.dispatch(request("sync"))["result"]["pairing"]
+        assert core.dispatch(request("sync", {"action":"host"}))["error"]["code"] == "busy"

@@ -306,6 +306,9 @@ class Core:
                 return extensions.transfer(conn, params["id"])
         if not self.sync:
             raise ContractError("unavailable", "Синхронизация недоступна")
+        pairing = self.sync.status == "Подключение…"
+        if pairing and action in ("pair", "host", "disconnect"):
+            raise ContractError("busy", "Дождитесь завершения подключения")
         if action == "pair" and params.keys() <= {"action","code","address"}:
             validate(isinstance(params["code"], str) and len(params["code"]) <= 64
                      and isinstance(params.get("address", ""), str) and len(params.get("address", "")) <= 15)
@@ -313,14 +316,15 @@ class Core:
         elif action == "host" and len(params) == 1:
             self.sync.host()
         elif action == "invite" and len(params) == 1 and self.sync.hub:
-            return {"code":self.sync.hub.invite()}
+            from .sync.network import local_ipv4_addresses
+            return {"code": self.sync.hub.invite(), "addresses": local_ipv4_addresses()}
         elif action == "disconnect" and len(params) == 1:
             self.sync.disconnect()
         else:
             validate(action == "status" and params.keys() <= {"action"})
         hub = self.hub()
         return dict(host=bool(self.sync.hub), linked=bool(self.replica.setting("link")),
-                    message=self.sync.status, archives=[key for key, in conn.execute(
+                    pairing=pairing, message=self.sync.status, archives=[key for key, in conn.execute(
                         "SELECT DISTINCT hub FROM sync_devices WHERE hub<>? AND hub<>''", (hub,))])
 
 

@@ -3,7 +3,8 @@ import { ConflictDialog, type Conflict } from '../components/ConflictDialog'
 import { LoadState } from '../components/Metrics'
 import { useAction, useRequest, useWorkspace } from '../workspace'
 
-type Link = { host: boolean; linked: boolean; message: string; archives: string[] }
+type Invitation = {code:string; addresses?:string[]}
+type Link = { pairing?: boolean; host: boolean; linked: boolean; message: string; archives: string[] }
 type Preview = { id: string; devices: string[]; records: number }
 
 export function Sync() {
@@ -11,15 +12,15 @@ export function Sync() {
   const { data: link, ...load } = useRequest<Link>(bridge, 'sync', {}, revision)
   const conflicts = useRequest<Conflict[]>(bridge, 'conflicts', {}, revision)
   const { run, busy, error } = useAction()
-  const [code, invite] = useState('')
+  const [invitation, invite] = useState<Invitation>()
   const [preview, show] = useState<Preview>()
   const [confirm, ask] = useState(false)
   const [transferred, done] = useState(false)
   useEffect(() => {
-    if (!code) return
-    const timer = setTimeout(() => invite(''), 300000)
+    if (!invitation) return
+    const timer = setTimeout(() => invite(undefined), 300000)
     return () => clearTimeout(timer)
-  }, [code])
+  }, [invitation])
   if (!link) return <LoadState {...load}/>
   const connected = link.linked || link.host
   return <>
@@ -29,27 +30,29 @@ export function Sync() {
       <p className="muted" role="status">{link.message || 'Для обмена историей устройства должны быть в одной локальной сети.'}</p>
       {link.host && <div className="toolbar">
         <button className="primary" disabled={busy} onClick={() =>
-          run<{code:string}>('sync', {action:'invite'}, data => invite(data.code), false)}>Получить код</button>
-        {code && <div><output className="pin">{code.match(/.{1,4}/g)?.join(' ')}</output>
+          run<Invitation>('sync', {action:'invite'}, invite, false)}>Получить код</button>
+        {invitation && <div><output className="pin">{invitation.code.match(/.{1,6}/g)?.join(' ')}</output>
+          {!!invitation.addresses?.length && <p>IPv4 · {invitation.addresses.join(', ')}</p>}
           <p>Одноразовый код действует 5 минут.</p></div>}
       </div>}
       {!connected && <>
+        <p>Подключённые к центру устройства увидят экранное время и названия приложений.</p>
         {!status.mobile && <form className="toolbar" onSubmit={e => {
           e.preventDefault()
           const fields = new FormData(e.currentTarget)
-          void run('sync', {action:'pair', code:fields.get('code'), address:fields.get('address')})
+          void run('sync', {action:'pair', code:fields.get('code'), address:String(fields.get('address')).trim()})
         }}>
           <label>Код подключения<input required name="code" inputMode="numeric" placeholder="24 цифры" maxLength={64}/></label>
           <label>IPv4-адрес центра<input name="address" placeholder="Автоматически" maxLength={15}/></label>
-          <button className="primary" disabled={busy}>Подключиться</button>
+          <button className="primary" disabled={busy || link.pairing}>Подключиться</button>
         </form>}
-        <div><button disabled={busy} onClick={() => run('sync',{action:'host'})}>Запустить центр</button></div>
+        <div><button disabled={busy || link.pairing} onClick={() => run('sync',{action:'host'})}>Запустить центр</button></div>
       </>}
       {connected && <div className="toolbar">
         {confirm ? <>
           <span>История останется на устройстве.</span>
           <button disabled={busy} onClick={() => run('sync',{action:'disconnect'}, () => {
-            ask(false); invite(''); show(undefined)
+            ask(false); invite(undefined); show(undefined)
           })}>Подтвердить отключение</button>
           <button disabled={busy} onClick={() => ask(false)}>Отмена</button>
         </> : <button onClick={() => ask(true)}>{link.host ? 'Остановить центр' : 'Отключиться'}</button>}

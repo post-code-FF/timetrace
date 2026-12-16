@@ -185,7 +185,7 @@ dd { font-weight: 600; margin-top: 4px }
   position: absolute; inset: 0; border-radius: inherit; background: var(--accent);
 }
 @media (max-width: 1240px) {
-  .shell { grid-template-columns: 185px minmax(0,1fr); --pad: 17px }
+  .shell { grid-template-columns: 214px minmax(0,1fr); --pad: 17px }
   aside { padding: 24px 12px }
   .brand { margin-left: 4px }
   .content { padding: 26px 22px 40px }

@@ -97,7 +97,8 @@ button.daily-row:hover:not(:disabled),button.daily-row.highlight {background-col
   .daily-head .toolbar {order:3;justify-content:space-between;margin:0;width:100%}
   .day-picker {justify-content:space-between;flex:1;gap:1px}
   .day-picker label {font-size:.88rem;gap:5px}
-  .daily-list .toolbar {gap:6px;width:100%;flex-wrap:nowrap}
+  .daily-list .toolbar {gap:8px;width:100%}
+  .daily-list .game-mode {width:100%}
   .game-mode {min-width:0}
   .game-mode svg {display:none}
   .quick-search {min-width:84px;flex:1}
@@ -109,5 +110,6 @@ button.daily-row:hover:not(:disabled),button.daily-row.highlight {background-col
   .daily-labels,.daily-labels button {font-size:.79rem;line-height:1.25}
   .daily-labels>span:nth-child(2) {text-align:right}
   nav button {font-size:.7rem;overflow-wrap:normal}
-  nav button:nth-child(4) {font-size:0;gap:0}
+  nav button:nth-child(4) {font-size:0;gap:4px}
+  nav button:nth-child(4)::after {content:"Синхр.";font-size:.7rem}
 }

@@ -36,12 +36,14 @@ def publish(rc, second, **kw):
     events.append(event)
     backend._poll()
 
+from unittest.mock import patch
 backend = GnomeSessionBackend()
 with tempfile.TemporaryDirectory() as temp:
     store = Store(Path(temp)/'data.db')
     coordinator = TrackingCoordinator(store, NullIdleBackend(), backend, 5000, clock=lambda: base)
     publish('terminal.desktop', 0)
-    coordinator.start()
+    with patch("timetrace.backends.session_gnome.install_and_enable", return_value=None):
+        coordinator.start()
     timer = QTimer()
     timer.timeout.connect(coordinator.process_pending_events)
     timer.start(10)
@@ -60,7 +62,7 @@ with tempfile.TemporaryDirectory() as temp:
             expected = [('terminal.desktop', 1000), ('firefox.desktop', 1000),
                         ('editor.desktop', 1000), ('editor.desktop', 1000)]
             assert actual == expected, actual
-            print('PASS: real private D-Bus -> Qt async -> GNOME backend -> coordinator -> SQLite')
+            print('PASS: real private D-Bus -> jeepney -> GNOME backend -> coordinator -> SQLite')
             print(json.dumps(actual))
         except BaseException as exc:
             errors.append(exc)

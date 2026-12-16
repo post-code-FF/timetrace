@@ -18,7 +18,7 @@ function setup(mobile = false, grouped = false) {
     const today = new Date().setHours(0,0,0,0)
     const appsMs = runtime ? 7200000 : 3600000
     const result = {
-      sync: (params as any).action==='previewTransfer' ? {id:'x',records:12,devices:['pc']} : {host:mobile,linked:!mobile,archives:['old']},
+      sync: (params as any).action==='invite' ? {code:'123456'.repeat(4),addresses:['192.0.2.10']} : (params as any).action==='previewTransfer' ? {id:'x',records:12,devices:['pc']} : {host:mobile,linked:!mobile,archives:['old']},
       conflicts: [{id:'conflict',entity:'g',field:'label',variants:[{value:'Вариант 1'},{value:'Вариант 2'}]}],
       settings: Object.assign(settings, method === 'settings' ? params : {}),
       status: { recording: !mobile, mobile, localDevice:'pc' },
@@ -137,4 +137,12 @@ test('разделение показывает три режима и выбо�
 test('в навигации используется логотип приложения', async () => {
   setup()
   expect(await screen.findByRole('img', {name:'TimeTrace'})).toHaveAttribute('src', expect.stringContaining('icon.png'))
+})
+
+test('центр показывает адрес и одноразовый код в прежнем формате', async () => {
+  const user = setup(true)
+  await user.click(await screen.findByRole('button',{name:'Синхронизация'}))
+  await user.click(await screen.findByText('Получить код'))
+  expect(await screen.findByText('123456 123456 123456 123456')).toBeVisible()
+  expect(screen.getByText(/192\.0\.2\.10/)).toBeVisible()
 })
