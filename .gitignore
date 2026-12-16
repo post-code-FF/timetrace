@@ -25,3 +25,7 @@ packaging/arch-build/
 /packaging/upgrade-baseline/
 
 /android/out/
+
+/web/node_modules/
+/src-tauri/target/
+/src-tauri/gen/

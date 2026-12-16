@@ -1,0 +1,20 @@
+{
+  "request": {
+    "id": 1,
+    "v": 1,
+    "method": "summary",
+    "params": {
+      "startMs": 1796083200000,
+      "endMs": 1797292800000,
+      "tz": "UTC",
+      "devices": [],
+      "category": null,
+      "tags": [],
+      "gameMode": "screen",
+      "gapMinutes": 10
+    }
+  },
+  "reply": { "id": 1, "result": { "appsMs": 302400000, "presenceMs": 280800000 } },
+  "error": { "id": 2, "error": { "code": "unknown_method", "message": "Неизвестный метод" } },
+  "event": { "event": "changed", "revision": 7 }
+}

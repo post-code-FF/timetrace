@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TimeTrace UI protocol v1",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/reply" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "id": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "method": {
+      "enum": ["timeline", "summary", "app", "sessions", "catalog", "edit", "conflicts", "resolve", "sync", "settings", "rebuild", "status"]
+    },
+    "keys": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "filter": {
+      "description": "UTC milliseconds in [startMs, endMs). Empty devices means all, gapMinutes 0 disables session merging.",
+      "type": "object",
+      "properties": {
+        "startMs": { "type": "integer" },
+        "endMs": { "type": "integer" },
+        "tz": { "type": "string", "minLength": 1 },
+        "devices": { "$ref": "#/$defs/keys" },
+        "category": { "type": ["string", "null"] },
+        "tags": { "$ref": "#/$defs/keys" },
+        "gameMode": { "enum": ["screen", "runtime"] },
+        "gapMinutes": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["startMs", "endMs", "tz", "devices", "category", "tags", "gameMode", "gapMinutes"]
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "v": { "const": 1 },
+        "method": { "$ref": "#/$defs/method" },
+        "params": { "type": "object" }
+      },
+      "required": ["id", "v", "method", "params"],
+      "additionalProperties": false
+    },
+    "reply": {
+      "type": "object",
+      "properties": {
+        "id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "result": {},
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": { "type": "string", "minLength": 1 },
+            "message": { "type": "string" }
+          },
+          "required": ["code", "message"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id"],
+      "oneOf": [
+        { "required": ["result"], "properties": { "id": { "$ref": "#/$defs/id" } } },
+        { "required": ["error"] }
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "event": { "enum": ["status", "progress", "changed", "conflict"] },
+        "revision": { "$ref": "#/$defs/id" }
+      },
+      "required": ["event", "revision"],
+      "additionalProperties": false
+    }
+  }
+}
