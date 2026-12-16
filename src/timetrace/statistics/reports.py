@@ -62,9 +62,11 @@ def summary(conn, query: Query, now_ms, *, cached=True):
         visible = not query.category or query.category == cat
         parts = []
         states, prior_states, lifetime_states, first_seen = [], [], [], []
+        device_coverage = defaultdict(list)
         for device, sid in row.pop("sources"):
             observed = coverage[device, sid]
             if runtime:
+                device_coverage[device].extend(observed)
                 states.append(_coverage(observed, left, right))
                 prior_states.append(_coverage(observed, *previous) if previous else "none")
                 lifetime_states.append(_coverage(observed, 0, now_ms))
@@ -89,10 +91,10 @@ def summary(conn, query: Query, now_ms, *, cached=True):
         state = _combine(states)
         if runtime:
             for device, stats in row["devices"].items():
-                spans = coverage.get((device, row["sourceId"]), [])
-                if not stats["appsMs"] and not clip(spans, left, right) and state == "none":
+                spans = device_coverage[device]
+                if not stats["appsMs"] and not clip(spans, left, right):
                     stats["appsMs"] = None
-                if not stats["lifetimeMs"] and not spans and _combine(lifetime_states) == "none":
+                if not stats["lifetimeMs"] and not spans:
                     stats["lifetimeMs"] = None
         row.update(coverage=state, lifetimeCoverage=_combine(lifetime_states),
                    lifetimeFirstMs=min((a for a, _ in parts), default=None),

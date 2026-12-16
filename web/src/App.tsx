@@ -1,5 +1,8 @@
+import { Preferences } from './pages/Settings'
+import { CatalogPage } from './pages/Catalog'
+import { Sync } from './pages/Sync'
 import { Timeline } from './pages/Timeline'
-import { Navigation, type Page, sections } from './components/Navigation'
+import { Navigation, type Page } from './components/Navigation'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { type Bridge } from './bridge'
 import { period } from './format'
@@ -116,7 +119,8 @@ export function App({ bridge }: { bridge: Bridge }) {
           <div className="stack" hidden={!!detail}>
             {page === 'timeline' ? <Timeline query={daily} onOpen={openApp}
               onDay={date=>setDay(period('custom',date))}/> :
-              page === 'stats' ? <Statistics query={query} onOpen={openApp}/> : <h1>{sections[page]}</h1>}
+              page === 'stats' ? <Statistics query={query} onOpen={openApp}/> :
+              page === 'grid' ? <CatalogPage/> : page === 'sync' ? <Sync/> : <Preferences/>}
           </div>
           {detail && <AppDetails appId={detail} query={page==='timeline'?daily:query} onBack={back} daily={page==='timeline'} />}
         </div>

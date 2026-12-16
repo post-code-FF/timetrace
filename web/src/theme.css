@@ -257,3 +257,16 @@ dd { font-weight: 600; margin-top: 4px }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important }
 }
+
+.controls label:not(.check) { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; color: var(--muted) }
+.controls label > :is(select,input) { width: 100%; max-width: 360px; color: var(--text) }
+.controls .toolbar { align-items: flex-end }
+.controls input[type=color] { padding: 3px; cursor: pointer }
+.controls .swatch { min-width: 36px; border-radius: 50% }
+.swatch[aria-pressed=true] { outline: 2px solid currentColor; outline-offset: 3px }
+.fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 12px }
+.catalog-row { display: grid; grid-template-columns: auto minmax(0,1.8fr) minmax(0,1fr); align-items: center;
+  text-align: left; width: 100%; gap: 12px; padding: 13px 6px; border: 0; border-top: 1px solid var(--line); border-radius: 0 }
+.catalog-row small { display: block }
+.catalog-row > :last-child { text-align: right }
+.pin { font-size: 1.25rem; font-weight: bold; letter-spacing: .06em }

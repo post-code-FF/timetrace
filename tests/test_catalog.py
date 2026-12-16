@@ -57,6 +57,7 @@ def test_old_label_split(store):
     assert result["appsMs"] == 20
     assert {row["label"] for row in result["apps"] if row["appsMs"]} == {"Game 1", "Game 2"}
     assert len([r for r in catalog(db)["apps"] if r.get("review")]) == 2
+    assert all(r["label"] != "Same" for r in catalog(db)["apps"])
 
 
 @pytest.mark.parametrize("mode,expected", [("restore", "office"), ("inherit", "games"), ("custom", "media")])
@@ -115,3 +116,18 @@ def test_split_only_selected_and_group_reuse(store):
     change(store, "category", "office", ids[0])
     change(store, "merge", {"sources":ids}, "demo")
     assert catalog(store._conn)["apps"][0]["category"] == "office"
+
+
+def test_group_coverage_missing_on_second_device(store):
+    db = store._conn
+    remote = "b"*32
+    local = identify(store.device, "first")
+    other = register(db, remote, "other", "Other", "games")
+    change(store, "merge", {"sources":[local,other], "category":"games"}, "group")
+    db.execute("INSERT INTO game_coverage VALUES(?,1,?,0,100,100,1)", (store.device,local))
+    db.execute("INSERT INTO game_runs VALUES(?,1,?,0,50,50,1)", (store.device,local))
+    result = summary(db, Query(0,100,"UTC",game_mode="runtime"), 100)
+    game = next(app for app in result["apps"] if app["id"] == "group")
+    assert game["appsMs"] == 50 and game["coverage"] == "partial"
+    assert game["devices"][remote]["appsMs"] is None
+    assert game["devices"][remote]["lifetimeMs"] is None

@@ -109,7 +109,8 @@ def catalog(conn):
         row.setdefault("sources", []).append(sid)
     devices = [dict(id=owner(conn), name="Этот компьютер", os=platform_name())]
     devices.extend(dict(id=d, name=n, os=o) for d, n, o in conn.execute("SELECT id,name,os FROM sync_devices"))
-    return dict(apps=list(rows.values()), categories=list(_categories(_fields(conn)).values()),
+    categories = [dict(c, system=c["id"] in CATEGORIES) for c in _categories(_fields(conn)).values()]
+    return dict(apps=list(rows.values()), categories=categories,
                 devices=devices, tags=sorted({tag for r in rows.values() for tag in r["tags"]}))
 
 
@@ -142,6 +143,29 @@ def refine(conn, device, seq, source_id, label):
     mark_dirty(conn, device, *row[1:])
 
 
+def preview_merge(conn, value, game_mode, now):
+    from .statistics.intervals import duration, intervals
+
+    ids, category = value["sources"], value["category"]
+    meta = project(conn, raw_sources(conn))
+    if (set(value) != {"sources", "category"} or not isinstance(ids, list)
+            or not 2 <= len(ids) <= 128 or len(set(ids)) != len(ids)
+            or any(meta[sid]["id"] != sid for sid in ids)):
+        raise ValueError("Выберите отдельные приложения")
+    _validate("category", category, _categories(_fields(conn)))
+    selected = set(ids)
+    runtime = game_mode == "runtime" and category == "games"
+    spans, observed = defaultdict(list), set()
+    for device, kind, sid, a, b in intervals(conn, meta, 0, now, include_presence=False):
+        if sid in selected:
+            if kind == "coverage":
+                observed.add(sid)
+            elif kind == ("run" if runtime else "a"):
+                spans[device].append((a, b))
+    return dict(lifetimeMs=None if runtime and not observed else sum(map(duration, spans.values())),
+                partial=runtime and observed != selected)
+
+
 def preview_split(conn, group_id):
     raw = raw_sources(conn)
     fields = _fields(conn)
@@ -151,7 +175,7 @@ def preview_split(conn, group_id):
             resource = item["resource"]
             item["category"] = ("games" if item["device"] == owner(conn) and is_game(resource)
                                 else classify(resource))
-    original = [dict(id=sid, **{k: fields[sid].get(k, raw[sid][k]) for k in ("label", "category", "tags")})
+    original = [dict(id=sid, device=item["device"], **{k: fields[sid].get(k, raw[sid][k]) for k in ("label", "category", "tags")})
                 for sid, item in meta.items() if item["id"] == group_id]
     if len(original) < 2:
         raise ValueError("Группа уже изменилась")

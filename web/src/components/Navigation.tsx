@@ -1,3 +1,4 @@
+import logo from '../../../src/timetrace/assets/icon.png'
 import { useWorkspace } from '../workspace'
 
 const paths = {
@@ -26,7 +27,7 @@ export function Navigation({page,go,devices,choose}:{
 }) {
   const {catalog,status} = useWorkspace()
   return <aside>
-    <div className="brand"><span><Icon name="pulse"/></span>TimeTrace</div>
+    <div className="brand"><img src={logo} width="36" height="36" alt="TimeTrace"/><span aria-hidden="true">TimeTrace</span></div>
     <nav>{(Object.keys(sections) as Page[]).map(key=><button key={key} aria-current={key===page?'page':undefined}
       onClick={()=>go(key)}><Icon name={key}/>{sections[key]}</button>)}</nav>
     <div className="sidebar-devices">

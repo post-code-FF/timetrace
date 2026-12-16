@@ -1,3 +1,4 @@
+import { Editor } from './Catalog'
 import { useState, type ReactNode } from 'react'
 import { type Details, type Query, type Sessions, useRequest, useWorkspace } from '../workspace'
 import { dateLabel, duration, rangeLabel, timestamp } from '../format'
@@ -62,6 +63,8 @@ export function AppDetails({ appId, query, onBack, daily, children }: {
   appId: string; query: Query; onBack: () => void; daily?: boolean; children?: ReactNode
 }) {
   const { bridge, revision, catalog } = useWorkspace()
+  const [editing, edit] = useState(false)
+  const entry = catalog.apps.find(a => a.id === appId)
   const { data: app, ...load } = useRequest<Details>(bridge, 'app', { ...query, appId }, revision)
   const category = catalog.categories.find(c => c.id === app?.category)
   const compare = query.preset !== 'all'
@@ -87,6 +90,8 @@ export function AppDetails({ appId, query, onBack, daily, children }: {
         <Metric title="В среднем за день" ms={app.averageMs}>С учётом дней без активности</Metric>
       </div>
       <Coverage report={app} />
+      {entry && (editing ? <Editor app={entry} close={() => edit(false)}/> :
+        <div><button onClick={() => edit(true)}>Изменить приложение</button></div>)}
       {children}
       {compare && app.previous && <div className="panel-head panel">
         <h2>Сравнение с предыдущим периодом</h2>

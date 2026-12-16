@@ -257,3 +257,24 @@ def test_read_backpressure_keeps_status_responsive(tmp_path, monkeypatch):
     assert sorted(r["id"] for r in replies) == list(range(90))+[100]
     assert any(r.get("error", {}).get("code") == "busy" for r in replies)
     assert next(r for r in replies if r["id"] == 100)["result"]["recording"]
+
+
+def test_merge_preview_does_not_double_count_overlapping_runs(tmp_path):
+    from timetrace.catalog import register
+    with Core(tmp_path/"data.db", headless=True) as core:
+        with core.store.transaction():
+            conn = core.store._conn
+            device = core.store.device
+            ids = []
+            for n in (1, 2):
+                sid = register(conn, device, str(n), "Game", "games")
+                ids.append(sid)
+                for table in ("game_runs", "game_coverage"):
+                    conn.execute(f"INSERT INTO {table} VALUES(?,?,?,?,?,?,1)",
+                                 (device, n, sid, n*100, n*100+200, n*100+200))
+        core.dispatch(request("settings", {"gameMode":"runtime"}))
+        preview = {"sources":ids, "category":"games"}
+        result = core.dispatch(request("catalog", {"previewMerge":preview}))
+        assert result["result"]["lifetimeMs"] == 300
+        assert len(core.dispatch(request("catalog"))["result"]["apps"]) == 2
+        assert "error" in core.dispatch(request("catalog", {"previewMerge":dict(preview, sources=[ids[0]]*2)}))

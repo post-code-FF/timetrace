@@ -42,7 +42,9 @@ def raw_sources(conn):
     resources = {(v["device"], v["resource"]) for v in result.values()}
     for device, resource in conn.execute("""
         SELECT ?,resource_class FROM app_intervals GROUP BY resource_class
-        UNION SELECT device,label FROM sync_history WHERE kind='a' GROUP BY device,label
+        UNION SELECT h.device,h.label FROM sync_history h
+        LEFT JOIN interval_sources s USING(device,kind,id)
+        WHERE h.kind='a' AND s.source_id IS NULL GROUP BY h.device,h.label
     """, (me,)):
         key = identify(device, resource)
         if key not in result and (device, resource) not in resources:

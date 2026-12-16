@@ -3,8 +3,8 @@ import type { Bridge } from './bridge'
 import type { Period } from './format'
 
 export type Device = { id: string; name: string; os: string }
-export type Category = { id: string; name: string; color: string; icon: string }
-export type Application = { id: string; label: string; sourceId: string; category: string; tags: string[] }
+export type Category = { system?: boolean; id: string; name: string; color: string; icon: string }
+export type Application = { device?: string; sources?: string[]; review?: boolean; id: string; label: string; sourceId: string; category: string; tags: string[] }
 export type Catalog = {
   categories: Category[]
   apps: Application[]
@@ -12,12 +12,14 @@ export type Catalog = {
   tags: string[]
 }
 export type Settings = {
+  idleMinutes?: number
+  autostart?: boolean
   gameMode: 'screen' | 'runtime'
   gapMinutes: number
   theme: 'dark' | 'light' | 'system'
   accent: string
 }
-export type Status = { localDevice?: string; recording: boolean; mobile: boolean; progress?: number; incomplete?: boolean }
+export type Status = { unavailable?: boolean; notice?: string; localDevice?: string; recording: boolean; mobile: boolean; progress?: number; incomplete?: boolean }
 export type Query = Period & Pick<Settings, 'gameMode' | 'gapMinutes'> & {
   devices: string[]
   category: string | null
@@ -118,4 +120,25 @@ export function useRequest<T>(bridge: Bridge, method: string, params: object, re
     data: current?.data, error: current?.error,
     retry() { setResponse(undefined); retry(n => n + 1) },
   }
+}
+
+export function useAction() {
+  const { bridge, refresh } = useWorkspace()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function run<T>(method: string, params: object, success?: (data: T) => void, reload = true) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await bridge.call<T>(method, params)
+      success?.(result)
+      if (reload) refresh()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Нет связи с ядром')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { busy, error, run }
 }

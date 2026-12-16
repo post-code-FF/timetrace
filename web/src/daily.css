@@ -1,8 +1,6 @@
 .shell {--green:#4bd7a3; --salmon:#ff827a;--sleep:#8288ac;--panel:#1a1b25;--bg:#101117;--line:#ffffff12; --muted:#abaec3;--gap:20px;--pad:25px}
 .shell svg {flex:none}
 aside {display:flex;flex-direction:column;padding:32px 16px 21px;background:var(--bg)}
-.brand span {display:grid;place-items:center;width:34px;height:34px;color:#fff;border-radius:11px;background:linear-gradient(130deg,#b399ff,var(--accent) 53%,#7155da)}
-.brand svg {width:25px;height:25px;stroke-width:2.4}
 aside button {gap:12px;font-weight:500;min-height:45px;padding:10px 13px}
 aside button[aria-current=page],aside button[aria-pressed=true] {color:var(--text);background:var(--active)}
 aside button[aria-current=page] svg,aside button[aria-pressed=true] svg {color:var(--accent)}

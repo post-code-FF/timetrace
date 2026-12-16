@@ -201,6 +201,8 @@ class Core:
         if method == "catalog":
             if not params:
                 return catalog.catalog(conn)
+            if set(params) == {"previewMerge"}:
+                return catalog.preview_merge(conn, params["previewMerge"], settings(conn)["gameMode"], now_ms())
             if set(params) == {"previewSplit"}:
                 return catalog.preview_split(conn, params["previewSplit"])
             validate(set(params) == {"icon"} and isinstance(params["icon"], str))
