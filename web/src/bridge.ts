@@ -22,7 +22,10 @@ export function createBridge(send: (request: Request) => Promise<Reply>): Bridge
     async call<T>(method: string, params: object) {
       const id = ++sequence
       const reply = await send({ id, v: 1, method, params })
-      if (reply.id !== id || ('error' in reply) === ('result' in reply)) {
+      if (!reply || typeof reply !== 'object' || reply.id !== id ||
+          ('error' in reply) === ('result' in reply) ||
+          ('error' in reply && (!reply.error || typeof reply.error.code !== 'string' ||
+            typeof reply.error.message !== 'string'))) {
         throw Object.assign(new Error('Некорректный ответ'), { code: 'invalid_reply' })
       }
       if ('error' in reply) {

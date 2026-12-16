@@ -42,3 +42,8 @@ test('only active listeners receive revisions', () => {
   bridge.emit({ event: 'changed', revision: 6 })
   expect(events).toEqual([{ event: 'changed', revision: 5 }])
 })
+
+test.each([null, { id: 1, error: null }])('a malformed reply is invalid (%j)', async reply => {
+  const bridge = createBridge(async () => reply as unknown as Reply)
+  await expect(bridge.call('status', {})).rejects.toMatchObject({ code: 'invalid_reply' })
+})
