@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useState } from 'react'
 import { type Settings, useAction, useWorkspace } from '../workspace'
 
@@ -67,6 +68,7 @@ export function Preferences() {
       {settings.autostart != null && <label className="check"><input type="checkbox" checked={settings.autostart}
         onChange={e => saveSettings({ autostart: e.target.checked })}/>Запускать при входе в систему</label>}
       <Threshold field="idleMinutes" label="Порог простоя, мин" min={1} max={1440}/>
+      {isTauri() && <div><button onClick={() => invoke('quit')}>Выйти из TimeTrace</button></div>}
     </section>}
   </>
 }
