@@ -41,6 +41,7 @@ class Store:
         migrate(db_path)
         self._conn = sqlite3.connect(db_path)
         self._in_transaction = False
+        self.device = self._conn.execute("SELECT value FROM sync_settings WHERE key='id'").fetchone()[0]
 
     def _commit(self) -> None:
         if not self._in_transaction:
@@ -48,6 +49,9 @@ class Store:
 
     @contextmanager
     def transaction(self):
+        if self._in_transaction:
+            yield
+            return
         self._in_transaction = True
         try:
             yield
@@ -153,6 +157,40 @@ class Store:
         ).fetchone()
         cutoff = min(fallback_end_ts, heartbeat[0]) if heartbeat else fallback_end_ts
         with self.transaction():
+            for table in ("game_runs", "game_coverage"):
+                self.close_game(table, None, None)
+            if heartbeat:
+                self.session_break(cutoff)
             self.close_open_presence_interval(cutoff)
             self.close_open_app_interval(cutoff)
             self.checkpoint(fallback_end_ts)
+
+    def session_break(self, ts):
+        self._conn.execute("INSERT OR IGNORE INTO session_breaks VALUES (?,?)", (self.device, ts))
+        self._commit()
+
+    def close_game(self, table, source, ts):
+        if table not in ("game_runs", "game_coverage"):
+            raise ValueError(table)
+        self._conn.execute(
+            f"UPDATE {table} SET end_ts=max(start_ts,coalesce(?,checkpoint)), "
+            "version=version+1 WHERE device=? AND end_ts IS NULL AND (? IS NULL OR source_id=?)",
+            (ts, self.device, source, source))
+
+    def update_games(self, table, active, ts):
+        if table not in ("game_runs", "game_coverage"):
+            raise ValueError(table)
+        existing = {row[0] for row in self._conn.execute(
+            f"SELECT source_id FROM {table} WHERE device=? AND end_ts IS NULL", (self.device,))}
+        for source in existing.difference(active):
+            self.close_game(table, source, None)
+        for source in active:
+            if source in existing:
+                self._conn.execute(
+                    f"UPDATE {table} SET checkpoint=max(checkpoint,?),version=version+1 "
+                    "WHERE device=? AND source_id=? AND end_ts IS NULL", (ts, self.device, source))
+            else:
+                self._conn.execute(
+                    f"INSERT INTO {table}(device,id,source_id,start_ts,checkpoint) "
+                    f"SELECT ?,coalesce(max(id),0)+1,?,?,? FROM {table} WHERE device=?",
+                    (self.device, source, ts, ts, self.device))

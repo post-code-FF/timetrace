@@ -1,0 +1,34 @@
+"""Single-writer state for independent game runs and process observation coverage."""
+from collections import defaultdict
+
+from timetrace.backends.game_processes import ProcessObservation
+from timetrace.db import Store
+
+
+class GameTracker:
+    def __init__(self, store: Store, sources):
+        self.store = store
+        self.sources = sources
+        self.previous = {}
+
+    def observe(self, now_ms: int, observations: list[ProcessObservation], complete: bool) -> None:
+        known = set(self.sources()) if complete else set()
+        current = defaultdict(set)
+        for item in observations:
+            if item.source_id in known:
+                current[item.source_id].add((item.pid, item.started_ms))
+        with self.store.transaction():
+            for source, identities in self.previous.items():
+                if identities.isdisjoint(current.get(source, ())):
+                    # A different process replaced the old one between observations.
+                    end = now_ms if source in known and source not in current else None
+                    self.store.close_game("game_runs", source, end)
+            for table, active in (("game_runs", current), ("game_coverage", known)):
+                self.store.update_games(table, active, now_ms)
+        self.previous = dict(current)
+
+    def stop(self, now_ms: int) -> None:
+        with self.store.transaction():
+            for table in ("game_runs", "game_coverage"):
+                self.store.close_game(table, None, now_ms)
+        self.previous.clear()

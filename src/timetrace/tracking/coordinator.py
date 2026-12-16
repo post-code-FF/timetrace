@@ -27,7 +27,12 @@ class TrackingCoordinator:
         clock: Callable[[], int] | None = None,
         sleep_backend: SleepBackend | None = None,
         fullscreen_playback: Callable[[str, bool], bool] | None = None,
+        game_tracker=None,
+        game_monitor=None,
     ) -> None:
+        self._games = game_tracker
+        self._monitor = game_monitor
+        self._awake_since = 0
         self._store = store
         self._idle_backend = idle_backend
         self._window_backend = window_backend
@@ -98,6 +103,9 @@ class TrackingCoordinator:
             print(f"timetrace: sleep monitor failed to start, disabling it: {exc}", file=sys.stderr)
             self._sleep_backend = NullSleepMonitor()
 
+        if self._monitor and self._games:
+            self._monitor.start(lambda ts, rows, ok: self._queue.put(("games", rows, ok, ts, ts)))
+
     def update_idle_threshold(self, minutes: int) -> None:
         self._threshold_ms = minutes * 60_000
         self._idle_backend.update_threshold(self._threshold_ms)
@@ -126,13 +134,17 @@ class TrackingCoordinator:
 
     def _apply(self, event: tuple) -> None:
         kind = event[0]
-        if kind == "idle":
+        if kind == "games":
+            if self._games and not self._sleeping and event[3] >= self._awake_since:
+                self._games.observe(event[4], event[1], event[2])
+        elif kind == "idle":
             self._on_idle(event[1])
         elif kind == "resume":
             self._on_resume(event[1])
         elif kind == "sleep":
             self._on_sleep(event[1])
         elif kind == "wake":
+            self._awake_since = event[1]
             self._sleeping = False
             self._refresh_presence(event[1])
         elif kind == "session":
@@ -152,6 +164,8 @@ class TrackingCoordinator:
         self._refresh_presence(ts)
 
     def _on_sleep(self, ts: int) -> None:
+        if self._games:
+            self._games.stop(ts)
         self._sleeping = True
         self._refresh_presence(ts)
 
@@ -213,6 +227,11 @@ class TrackingCoordinator:
         self._stopped = True
         self.process_pending_events()
         now_ts = max(self._last_ts, self._clock())
+        if self._monitor and self._games:
+            self._monitor.stop()
+        if self._games:
+            self._games.stop(now_ts)
+        self._store.session_break(now_ts)
         for backend in (self._idle_backend, self._window_backend, self._sleep_backend):
             try:
                 backend.stop()
