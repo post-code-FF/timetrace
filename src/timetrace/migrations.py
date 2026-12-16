@@ -42,6 +42,13 @@ CREATE INDEX IF NOT EXISTS sync_history_by_end ON sync_history(device, kind, end
 CREATE INDEX IF NOT EXISTS apps_time ON app_intervals(start_ts, end_ts);
 CREATE INDEX IF NOT EXISTS presence_time ON presence_intervals(start_ts, end_ts);
 CREATE INDEX IF NOT EXISTS received_time ON sync_history(kind, start_ts, end_ts);
+CREATE INDEX IF NOT EXISTS apps_by_resource ON app_intervals(resource_class);
+CREATE INDEX IF NOT EXISTS received_by_label ON sync_history(kind,device,label);
+CREATE TABLE assignments (
+    entity TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(entity,field)
+);
+CREATE TABLE group_members(source_id TEXT PRIMARY KEY, app_id TEXT NOT NULL);
+CREATE TABLE split_sources(source_id TEXT PRIMARY KEY);
 CREATE TABLE app_sources (
     source_id TEXT PRIMARY KEY, device TEXT NOT NULL, resource TEXT, label TEXT NOT NULL,
     auto_category TEXT NOT NULL DEFAULT 'uncategorized', version INTEGER NOT NULL DEFAULT 1,

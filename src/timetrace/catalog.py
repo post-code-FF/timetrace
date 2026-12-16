@@ -1,0 +1,232 @@
+"""Editable classifications over immutable source identifiers."""
+import json
+import ntpath
+import re
+from collections import defaultdict
+
+from .statistics.intervals import identify, owner, raw_sources
+from .sync.storage import platform_name
+from .app_names import is_game
+
+CATEGORIES = {
+    "games": ("Игры", "#9575ff", "gamepad"),
+    "browsers": ("Браузеры", "#ffa75b", "globe"),
+    "development": ("Разработка", "#3ccabe", "code"),
+    "office": ("Офис", "#65a9ff", "file"),
+    "communication": ("Общение", "#f1699a", "message"),
+    "media": ("Мультимедиа", "#df9341", "play"),
+    "design": ("Графика и дизайн", "#db77df", "brush"),
+    "utilities": ("Утилиты", "#81b690", "wrench"),
+    "system": ("Системные", "#6688a0", "settings"),
+    "education": ("Образование", "#b3a051", "book"),
+    "platforms": ("Игровые платформы", "#6194c4", "layers"),
+    "uncategorized": ("Без категории", "#9294ab", "box"),
+}
+RULES = {
+    "browsers": "firefox chrome chromium vivaldi brave msedge safari",
+    "development": "code codium idea pycharm xcode android-studio",
+    "office": "winword excel soffice libreoffice",
+    "communication": "telegram discord slack teams",
+    "media": "vlc mpv spotify",
+    "design": "gimp inkscape blender krita",
+    "platforms": "steam lutris epicgameslauncher heroic",
+    "system": "explorer plasmashell finder",
+    "utilities": "konsole wezterm alacritty",
+}
+
+
+def classify(resource):
+    name = ntpath.basename(resource).lower().removesuffix(".exe").split(".")[-1]
+    return next((k for k, names in RULES.items() if name in names.split()), "uncategorized")
+
+
+def register(conn, device, resource, label, category=None):
+    key = identify(device, resource)
+    conn.execute("""INSERT INTO app_sources(source_id,device,resource,label,auto_category)
+        VALUES(?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET label=excluded.label,
+        auto_category=excluded.auto_category,version=version+1
+        WHERE label<>excluded.label OR auto_category<>excluded.auto_category""",
+        (key, device, resource, label, category or classify(resource)))
+    return key
+
+
+def _fields(conn):
+    result = defaultdict(dict)
+    for entity, field, value in conn.execute("SELECT entity,field,value FROM assignments"):
+        result[entity][field] = json.loads(value)
+    return result
+
+
+def _set(conn, entity, field, value):
+    conn.execute("INSERT OR REPLACE INTO assignments VALUES(?,?,?)",
+                 (entity, field, json.dumps(value, ensure_ascii=False)))
+
+
+def _categories(fields):
+    result = {k: dict(id=k, name=n, color=c, icon=i) for k, (n, c, i) in CATEGORIES.items()}
+    for key, fields in fields.items():
+        if fields.get("definition"):
+            result[key] = dict(fields["definition"], id=key)
+    return result
+
+
+def project(conn, meta):
+    fields = _fields(conn)
+    members = dict(conn.execute("SELECT source_id,app_id FROM group_members"))
+    separated = {s for s, in conn.execute("SELECT source_id FROM split_sources")}
+    possible = defaultdict(list)
+    me = owner(conn)
+    for sid, row in meta.items():
+        resource = row["resource"] or ""
+        if row["category"] == "uncategorized":
+            row["category"] = "games" if row["device"] == me and is_game(resource) else classify(resource)
+        row.update({k: v for k, v in fields[sid].items() if k in ("category", "label", "tags", "review")})
+        if (sid not in members and sid not in separated and (row["device"] == me or fields[sid].get("verified"))
+                and re.fullmatch(r"steam_app_[0-9]+", resource)):
+            possible[resource].append(sid)
+    for name, ids in possible.items():
+        if len(ids) > 1 and not any(len({fields[s][k] for s in ids if k in fields[s]}) > 1
+                                    for k in ("label", "category")):
+            members.update(dict.fromkeys(ids, identify("steam", name)))
+    groups = defaultdict(list)
+    for source, app in members.items():
+        if source in meta:
+            groups[app].append(source)
+    for group, ids in groups.items():
+        values = {k: next((fields[s][k] for s in ids if k in fields[s]), meta[ids[0]][k])
+                  for k in ("category", "label")}
+        values["tags"] = sorted({tag for sid in ids for tag in meta[sid]["tags"]})
+        for sid in ids:
+            meta[sid].update({k: fields[group].get(k, v) for k, v in values.items()}, id=group)
+    return meta
+
+
+def catalog(conn):
+    meta = project(conn, raw_sources(conn))
+    rows = {}
+    for sid, item in meta.items():
+        row = rows.setdefault(item["id"], {k: v for k, v in item.items() if k != "resource"})
+        row.setdefault("sources", []).append(sid)
+    devices = [dict(id=owner(conn), name="Этот компьютер", os=platform_name())]
+    devices.extend(dict(id=d, name=n, os=o) for d, n, o in conn.execute("SELECT id,name,os FROM sync_devices"))
+    return dict(apps=list(rows.values()), categories=list(_categories(_fields(conn)).values()),
+                devices=devices, tags=sorted({tag for r in rows.values() for tag in r["tags"]}))
+
+
+def game_candidates(conn):
+    me = owner(conn)
+    return {item["resource"].casefold(): sid for sid, item in project(conn, raw_sources(conn)).items()
+            if item["device"] == me and item["category"] == "games" and item["resource"]}
+
+
+def refine(conn, device, seq, source_id, label):
+    """Attach proof for one historical row without duplicating its time."""
+    row = conn.execute("SELECT label,start_ts,end_ts FROM sync_history "
+                       "WHERE device=? AND kind='a' AND id=?", (device, seq)).fetchone()
+    if not row:
+        raise ValueError("Нет исходной записи")
+    conn.execute("INSERT OR IGNORE INTO app_sources(source_id,device,label) VALUES(?,?,?)",
+                 (source_id, device, label))
+    if conn.execute("SELECT device FROM app_sources WHERE source_id=?", (source_id,)).fetchone()[0] != device:
+        raise ValueError("Неверное устройство")
+    if not conn.execute("INSERT OR IGNORE INTO interval_sources(device,kind,id,source_id) "
+                        "VALUES(?,'a',?,?)", (device, seq, source_id)).rowcount:
+        return
+    fields = _fields(conn)
+    old = fields[identify(device, row[0])]
+    if "category" in old and "category" not in fields[source_id]:
+        _set(conn, source_id, "category", old["category"])
+        _set(conn, source_id, "review", True)
+    from .migrations import mark_dirty
+    mark_dirty(conn, device, *row[1:])
+
+
+def preview_split(conn, group_id):
+    raw = raw_sources(conn)
+    fields = _fields(conn)
+    meta = project(conn, {k: dict(v) for k, v in raw.items()})
+    original = [dict(id=sid, **{k: fields[sid].get(k, raw[sid][k]) for k in ("label", "category", "tags")})
+                for sid, item in meta.items() if item["id"] == group_id]
+    if len(original) < 2:
+        raise ValueError("Группа уже изменилась")
+    return dict(sources=original, group=next(a for a in catalog(conn)["apps"] if a["id"] == group_id))
+
+
+def _validate(field, value, categories):
+    if field == "category":
+        if not isinstance(value, str) or value not in categories:
+            raise ValueError("Неизвестная категория")
+    elif field == "tags":
+        if not isinstance(value, list) or not all(isinstance(t, str) and 0 < len(t.strip()) <= 80 for t in value):
+            raise ValueError("Недопустимый тег")
+        return sorted({t.strip() for t in value})
+    elif field == "label":
+        if not isinstance(value, str) or not 0 < len(value.strip()) <= 256:
+            raise ValueError("Недопустимое имя")
+        return value.strip()
+    else:
+        raise ValueError("Неизвестное поле")
+    return value
+
+
+def _apply(conn, entity, field, value):
+    fields = _fields(conn)
+    categories = _categories(fields)
+    if field == "definition":
+        if value is None:
+            if entity in CATEGORIES:
+                raise ValueError("Системная категория")
+            for key, attrs in fields.items():
+                if attrs.get("category") == entity:
+                    _set(conn, key, "category", "uncategorized")
+        elif (not isinstance(value, dict) or set(value) != {"name", "color", "icon"}
+              or not all(isinstance(v, str) and 0 < len(v.strip()) <= 80 for v in value.values())
+              or not re.fullmatch(r"#[\da-fA-F]{6}", value["color"])):
+            raise ValueError("Проверьте название, цвет и значок")
+        _set(conn, entity, field, value)
+    elif field == "merge":
+        ids = value["sources"]
+        meta = project(conn, raw_sources(conn))
+        if (len(set(ids)) < 2 or entity in meta or not set(ids) <= meta.keys()
+                or any(item["id"] == entity for item in meta.values())):
+            raise ValueError("Выберите разные источники и новую группу")
+        for key in ("label", "category", "tags"):
+            if key in value:
+                _set(conn, entity, key, _validate(key, value[key], categories))
+            elif key != "tags" and len({fields[s][key] for s in ids if key in fields[s]}) > 1:
+                raise ValueError("Выберите общее значение")
+        conn.executemany("INSERT OR REPLACE INTO group_members VALUES(?,?)", [(s, entity) for s in ids])
+    elif field == "split":
+        preview = preview_split(conn, entity)
+        available = {s["id"] for s in preview["sources"]}
+        selected = set(value.get("sources", available))
+        mode = value["mode"]
+        if not selected or not selected <= available or mode not in ("restore", "inherit", "custom"):
+            raise ValueError("Недопустимое разделение")
+        if len(available-selected) == 1:
+            selected = available
+        for sid in selected:
+            attrs = ({} if mode == "restore" else preview["group"] if mode == "inherit"
+                     else value["custom"][sid])
+            for key in ("label", "category", "tags"):
+                if key in attrs:
+                    _set(conn, sid, key, _validate(key, attrs[key], categories))
+            conn.execute("DELETE FROM group_members WHERE source_id=?", (sid,))
+            conn.execute("INSERT OR IGNORE INTO split_sources VALUES(?)", (sid,))
+    else:
+        _set(conn, entity, field, _validate(field, value, categories))
+
+
+def edit(conn, change):
+    entity = change["entity"]
+    if not isinstance(entity, str) or not 0 < len(entity) <= 128:
+        raise ValueError("Неверный идентификатор")
+    conn.execute("SAVEPOINT edit_catalog")
+    try:
+        _apply(conn, entity, change["field"], change["value"])
+    except Exception:
+        conn.execute("ROLLBACK TO edit_catalog")
+        raise
+    finally:
+        conn.execute("RELEASE edit_catalog")
+    return dict(entity=entity, field=change["field"])

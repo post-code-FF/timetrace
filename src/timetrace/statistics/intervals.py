@@ -33,23 +33,28 @@ def duration(parts):
     return sum(b-a for a, b in union(parts))
 
 
-def sources(conn):
+def raw_sources(conn):
     result = {key: dict(id=key, sourceId=key, device=device, label=label,
                       category=category, tags=[], resource=resource)
             for key, device, resource, label, category in conn.execute(
                 "SELECT source_id,device,resource,label,auto_category FROM app_sources")}
     me = owner(conn)
+    resources = {(v["device"], v["resource"]) for v in result.values()}
     for device, resource in conn.execute("""
         SELECT ?,resource_class FROM app_intervals GROUP BY resource_class
         UNION SELECT device,label FROM sync_history WHERE kind='a' GROUP BY device,label
     """, (me,)):
         key = identify(device, resource)
-        if key not in result and not any(
-                v["device"] == device and v["resource"] == resource for v in result.values()):
+        if key not in result and (device, resource) not in resources:
             result[key] = dict(id=key, sourceId=key, device=device, resource=resource,
                                label=SyncStore.app_label(resource) if device == me else resource,
                                category="uncategorized", tags=[])
     return result
+
+
+def sources(conn):
+    from timetrace.catalog import project
+    return project(conn, raw_sources(conn))
 
 
 def _remote_live(conn):

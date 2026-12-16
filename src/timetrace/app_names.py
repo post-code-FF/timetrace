@@ -42,6 +42,7 @@ class AppNameResolver:
         self._steam_roots = list(steam_roots if steam_roots is not None else _STEAM_ROOTS)
         self._desktop_dirs = list(desktop_dirs if desktop_dirs is not None else _DESKTOP_DIRS)
         self._steam_names: dict[int, str] | None = None
+        self._games: set[str] = set()
         self._steam_icons: dict[int, str] = {}
         self._exe_names: dict[str, tuple[str, str | None]] = {}
         self._cache: dict[str, str] = {}
@@ -53,6 +54,10 @@ class AppNameResolver:
             cached = self._resolve(resource_class, window_title)
             self._cache[key] = cached
         return cached
+
+    def is_game(self, resource_class: str) -> bool:
+        self._load()
+        return resource_class.casefold() in self._games
 
     def icon_name(self, resource_class: str) -> str | None:
         """Имя иконки из .desktop-файла игры Steam (steam_icon_<id>)."""
@@ -172,6 +177,7 @@ class AppNameResolver:
             if not name or not exec_line:
                 continue
             icon = entry.get("Icon") or None
+            is_game = "Game" in entry.get("Categories", "").split(";")
             game = _RUNGAMEID_RE.search(exec_line)
             if game:
                 game_id = int(game.group(1))
@@ -179,10 +185,14 @@ class AppNameResolver:
                 # получает класс по старшим 32 битам (appid).
                 app_id = game_id >> 32 if game_id > 0xFFFFFFFF else game_id
                 names.setdefault(app_id, name)
+                if is_game:
+                    self._games.add(f"steam_app_{app_id}")
                 if icon:
                     self._steam_icons.setdefault(app_id, icon)
                 continue
             for exe in re.findall(r"([^\s/\\\"']+\.exe)\b", exec_line, re.I):
+                if is_game:
+                    self._games.add(exe.casefold())
                 self._exe_names.setdefault(exe.lower(), (name, icon))
 
 
@@ -195,3 +205,7 @@ def display_name(resource_class: str, window_title: str | None = None) -> str:
 
 def steam_icon_name(resource_class: str) -> str | None:
     return _default.icon_name(resource_class)
+
+
+def is_game(resource: str) -> bool:
+    return _default.is_game(resource)

@@ -94,7 +94,7 @@ def test_rebuild(db):
     for zone in ("UTC", "Asia/Barnaul"):
         query = replace(Q, tz=zone)
         direct = summary(db, query, 2*DAY)
-        while rebuild_chunk(db, 3, zone):
+        while rebuild_chunk(db, 1, zone):
             pass
         assert summary(db, query, 2*DAY) == direct
         assert db.execute("SELECT SUM(duration_ms) FROM daily_totals WHERE tz=?", (zone,)).fetchone()[0] == 2*H
@@ -158,7 +158,7 @@ def test_cache_overlap_and_coverage_without_runs(db):
     db.commit()
     assert summary(db, Q, DAY)["appsMs"] == 3*H
     for zone in ("UTC", "Asia/Barnaul"):
-        while rebuild_chunk(db, 3, zone):
+        while rebuild_chunk(db, 1, zone):
             pass
         for mode in ("screen", "runtime"):
             query = Query(0, DAY*3, zone, game_mode=mode)

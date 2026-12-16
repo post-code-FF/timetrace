@@ -3,6 +3,7 @@ import time
 from collections import Counter, defaultdict
 
 from .intervals import duration, grouped, sources, union
+from timetrace.sync.storage import platform_name
 from .periods import DAY, Query, compare_bounds, local, split_days
 
 
@@ -44,6 +45,7 @@ def summary(conn, query: Query, now_ms, *, cached=True):
     rows, buckets, categories = {}, defaultdict(Counter), Counter()
     devices = {d: dict(name=name, os=os) for d, name, os in conn.execute(
         "SELECT id,name,os FROM sync_devices")}
+    system = platform_name()
     for sid, item in meta.items():
         device, app, cat = item["device"], item["id"], item["category"]
         if query.devices and device not in query.devices:
@@ -73,7 +75,7 @@ def summary(conn, query: Query, now_ms, *, cached=True):
             spans = list(union(spans))
             parts.extend(spans)
             row["devices"][device] = dict(
-                **devices.get(device, {"name": "Этот компьютер", "os": "local"}),
+                **devices.get(device, {"name": "Этот компьютер", "os": system}),
                 appsMs=sum(b-a for a, b in clip(spans, left, right)),
                 lifetimeMs=sum(b-a for a, b in spans))
         current = clip(parts, left, right)
@@ -85,7 +87,16 @@ def summary(conn, query: Query, now_ms, *, cached=True):
             for day, start, end in split_days(a, b, query.tz):
                 buckets[day.isoformat()][cat] += end-start
         state = _combine(states)
-        row.update(coverage=state, coverageStartMs=min(first_seen, default=None),
+        if runtime:
+            for device, stats in row["devices"].items():
+                spans = coverage.get((device, row["sourceId"]), [])
+                if not stats["appsMs"] and not clip(spans, left, right) and state == "none":
+                    stats["appsMs"] = None
+                if not stats["lifetimeMs"] and not spans and _combine(lifetime_states) == "none":
+                    stats["lifetimeMs"] = None
+        row.update(coverage=state, lifetimeCoverage=_combine(lifetime_states),
+                   lifetimeFirstMs=min((a for a, _ in parts), default=None),
+                   lifetimeLastMs=max((b for _, b in parts), default=None), coverageStartMs=min(first_seen, default=None),
                    appsMs=None if state == "none" else total,
                    lifetimeMs=None if _combine(lifetime_states) == "none" else sum(b-a for a, b in parts),
                    previous=None)
@@ -182,7 +193,10 @@ def app_report(conn, query, app_id, *, now_ms=None):
         best, last = max(best, streak), day
     if last != local(min(now, query.end_ms)-1, query.tz).date():
         streak = 0
-    return dict(**row, firstMs=min((a for a, _ in spans), default=None),
+    start = query.start_ms if query.preset != "all" else (row["lifetimeFirstMs"] or 0)
+    count = max(1, (local(min(now, query.end_ms)-1, query.tz).date()-local(start, query.tz).date()).days+1)
+    return dict(**row, averageMs=None if row["appsMs"] is None else round(row["appsMs"]/count),
+                firstMs=min((a for a, _ in spans), default=None),
                 lastMs=max((b for _, b in spans), default=None),
                 heatmap={k.isoformat(): v for k, v in days.items()}, hours=hours, weekdays=weekdays,
                 activeDays=len(days), bestDay=max(days, key=days.get).isoformat() if days else None,
