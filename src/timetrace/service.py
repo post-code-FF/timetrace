@@ -1,6 +1,8 @@
 """Private JSON-lines adapter. The event loop owns the tracker and all edits."""
 import base64
 import json
+import os
+import logging
 import re
 import sqlite3
 import sys
@@ -11,7 +13,8 @@ from contextlib import closing
 from pathlib import Path
 from queue import Queue, Empty
 
-from . import catalog, paths
+from . import autostart, catalog, paths
+from .config import load_config
 from .backends.idle_base import NullIdleBackend
 from .backends.window_base import NullActiveWindowBackend
 from .backends.game_processes import GameMonitor
@@ -22,7 +25,7 @@ from .statistics.intervals import intervals, sources
 from .statistics.periods import Query
 from .statistics.reports import app_report, sessions, summary
 from .statistics.rollups import rebuild_chunk
-from .sync import changes, extensions
+from .sync import changes, extensions, service_icons
 from .sync.network import DesktopSync
 from .sync.storage import SyncStore
 from .tracking.coordinator import TrackingCoordinator
@@ -59,6 +62,11 @@ def query(params, options):
                  all(isinstance(v, str) and len(v) <= 128 for v in values))
     validate(isinstance(params.get("tz"), str) and len(params["tz"]) <= 128)
     validate(params.get("category") is None or isinstance(params["category"], str))
+    validate(len(params.get("category") or "") <= 128)
+    validate(params.get("preset", "custom") in (
+        "today", "yesterday", "last7", "last14", "last30", "last90", "last6Months",
+        "lastYear", "week", "month", "quarter", "halfYear", "year", "all", "custom"))
+    validate(type(params.get("gapMinutes", 0)) is int and 0 <= params.get("gapMinutes", 0) <= 525600)
     return Query(start, end, params["tz"], tuple(params.get("devices", [])), params.get("category"),
                  tuple(params.get("tags", [])), params.get("gameMode", options["gameMode"]),
                  params.get("gapMinutes", options["gapMinutes"]), params.get("preset", "custom"))
@@ -105,11 +113,14 @@ class Core:
         self.store = Store(path)
         self.store._conn.execute("PRAGMA journal_mode=WAL")
         self.replica = SyncStore(self.path)
+        if not headless:
+            self.import_preferences()
         self.sync = None if headless else DesktopSync(self.replica)
         self.closed = threading.Event()
         self.owner = threading.get_ident()
         self.games = GameTracker(self.store, lambda: self.candidates().values())
         self.zone = None
+        self.icon_offset = 0
         backends = (dict(idle_backend=NullIdleBackend(), window_backend=NullActiveWindowBackend())
                     if headless else desktop_backends())
         self.tracker = TrackingCoordinator(
@@ -120,6 +131,25 @@ class Core:
         handlers = {method: self.handler(method) for method in READS | {"settings", "status", "edit",
                                                                        "resolve", "rebuild", "sync"}}
         self.dispatch = Contract(handlers).dispatch
+
+    def import_preferences(self):
+        try:
+            previous = load_config(paths.config_file_path())
+        except (OSError, ValueError, TypeError):
+            return
+        with self.store.transaction():
+            conn = self.store._conn
+            if previous.theme in ("light", "dark", "system"):
+                conn.execute("INSERT OR IGNORE INTO sync_settings VALUES('theme',?)", (previous.theme,))
+            if 1 <= previous.idle_threshold_minutes <= 1440:
+                conn.execute("INSERT OR IGNORE INTO sync_settings VALUES('idleMinutes',?)",
+                             (str(previous.idle_threshold_minutes),))
+
+    def preferences(self):
+        options = settings(self.store._conn)
+        if not self.headless:
+            options["autostart"] = autostart.is_autostart_enabled()
+        return options
 
     def __enter__(self):
         return self
@@ -142,6 +172,9 @@ class Core:
     def candidates(self):
         with self.reader() as conn:
             return catalog.game_candidates(conn)
+
+    def collect_icons(self):
+        self.icon_offset = service_icons.collect(self.replica, self.icon_offset)
 
     def tick(self):
         self.tracker.checkpoint()
@@ -171,10 +204,15 @@ class Core:
             if set(params) == {"previewSplit"}:
                 return catalog.preview_split(conn, params["previewSplit"])
             validate(set(params) == {"icon"} and isinstance(params["icon"], str))
-            item = sources(conn).get(params["icon"])
+            sid = params["icon"]
+            validate(len(sid) <= 128)
+            from .statistics.intervals import raw_sources
+            item = raw_sources(conn).get(sid)
             png = b""
             if item and item["device"] == self.store.device and item["resource"]:
                 png = icon_png(item["resource"])
+            elif item:
+                png = service_icons.remote_png(conn, item["device"], sid, item["label"])
             return dict(dataUrl="data:image/png;base64,"+base64.b64encode(png).decode() if png else None)
         if method in ("app", "sessions"):
             app = params.pop("appId")
@@ -207,7 +245,16 @@ class Core:
                         notice=getattr(backend, "extension_notice", None),
                         progress=0 if self.zone else None)
         if method == "settings":
-            validate(params.keys() <= DEFAULTS.keys())
+            validate(params.keys() <= DEFAULTS.keys() | {"autostart"})
+            if "autostart" in params:
+                validate(not self.headless and type(params["autostart"]) is bool and len(params) == 1)
+                try:
+                    autostart.set_autostart_enabled(params["autostart"], exec_path=os.getenv("TIMETRACE_SHELL"))
+                except OSError as exc:
+                    raise ContractError("unavailable", "Не удалось изменить автозапуск") from exc
+                return self.preferences()
+            if not params:
+                return self.preferences()
             options = settings(conn) | params
             validate(options["theme"] in ("system", "dark", "light") and
                      options["gameMode"] in ("runtime", "screen") and
@@ -222,10 +269,18 @@ class Core:
                         conn.execute("INSERT OR REPLACE INTO sync_settings VALUES(?,?)", (key, str(value)))
             if "idleMinutes" in params:
                 self.tracker.update_idle_threshold(options["idleMinutes"])
-            return settings(conn)
+            return self.preferences()
         if method == "edit":
-            validate(set(params) == {"entity","field","value"} and params["field"] != "gapMinutes")
-            return changes.local_edit(conn, self.hub(), params)
+            batch = set(params) == {"changes"}
+            edits = params["changes"] if batch else [params]
+            validate(isinstance(edits, list) and 1 <= len(edits) <= 16)
+            validate(all(isinstance(e, dict) and set(e) == {"entity", "field", "value"}
+                         and e["field"] != "gapMinutes" for e in edits))
+            with self.store.transaction():
+                conn.execute("BEGIN IMMEDIATE")
+                hub = self.hub()
+                result = [changes.local_edit(conn, hub, e) for e in edits]
+            return result if batch else result[0]
         if method == "resolve":
             validate(set(params) == {"id","value"})
             return changes.resolve(conn, params["id"], params["value"])
@@ -250,6 +305,8 @@ class Core:
         if not self.sync:
             raise ContractError("unavailable", "Синхронизация недоступна")
         if action == "pair" and params.keys() <= {"action","code","address"}:
+            validate(isinstance(params["code"], str) and len(params["code"]) <= 64
+                     and isinstance(params.get("address", ""), str) and len(params.get("address", "")) <= 15)
             self.sync.pair(params["code"], params.get("address", ""))
         elif action == "host" and len(params) == 1:
             self.sync.host()
@@ -267,6 +324,7 @@ class Core:
 
 def run_service(reader, writer, *, path=None, headless=False):
     incoming = Queue(maxsize=64)
+    slots = threading.BoundedSemaphore(32)
     def receive():
         try:
             while line := reader.readline(LIMIT+1):
@@ -292,14 +350,22 @@ def run_service(reader, writer, *, path=None, headless=False):
 
     with Core(path or paths.db_file_path(), headless=headless) as core, ThreadPoolExecutor(2) as pool:
         threading.Thread(target=receive, daemon=True).start()
+        icons = None
         last = time.monotonic()
         revision = 0
         while True:
             if time.monotonic()-last >= 1:
+                rebuilding = core.zone
                 core.tick()
                 last = time.monotonic()
                 revision += 1
+                if not headless and rebuilding:
+                    send(dict(event="progress", revision=revision))
                 if not headless and revision % 5 == 0:
+                    if (icons is None or icons.done()) and core.hub() != core.store.device:
+                        if icons and icons.exception():
+                            logging.warning("Не удалось обновить значки")
+                        icons = pool.submit(core.collect_icons)
                     send(dict(event="changed", revision=revision))
             try:
                 request = incoming.get(timeout=.1)
@@ -309,7 +375,12 @@ def run_service(reader, writer, *, path=None, headless=False):
             if request is eof:
                 break
             if isinstance(request, dict) and request.get("method") in tuple(READS):
-                pool.submit(lambda r: send(core.dispatch(r)), request)
+                if slots.acquire(blocking=False):
+                    future = pool.submit(lambda r: send(core.dispatch(r)), request)
+                    future.add_done_callback(lambda _: slots.release())
+                else:
+                    send(dict(id=request.get("id"), error=dict(
+                        code="busy", message="Очередь запросов заполнена. Повторите попытку.")))
             else:
                 send(core.dispatch(request))
     return 0

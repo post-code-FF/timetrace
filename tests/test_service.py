@@ -135,3 +135,125 @@ def test_settings_rollback_and_untrusted_frames(tmp_path):
     run_service(io.StringIO(frames), out, path=tmp_path/"test.db", headless=True)
     bad, good = map(json.loads, out.getvalue().splitlines())
     assert bad["error"]["code"] == "invalid_request" and good["id"] == 87
+
+
+def test_remote_icon_and_settings(tmp_path):
+    import base64
+    from hashlib import sha256
+    from timetrace.catalog import register
+    with Core(tmp_path/"data.db", headless=True) as core:
+        with core.store.transaction():
+            conn = core.store._conn
+            device = "1" * 32
+            source = register(conn, device, "sample", "Game", "games")
+            raw = b"\x00\x00\xff\xff" * 128**2
+            conn.execute("INSERT INTO icons128(device,source_id,hash,pixels) VALUES(?,?,?,?)",
+                         (device, source, sha256(raw).hexdigest(), raw))
+        data = core.dispatch(request("catalog", {"icon":source}))["result"]["dataUrl"]
+        assert base64.b64decode(data.split(",")[1]).startswith(b"\x89PNG")
+        assert "error" in core.dispatch(request("settings", {"idleMinutes":0}))
+        result = core.dispatch(request("settings", {"idleMinutes":8}))["result"]
+        assert result["idleMinutes"] == 8
+
+
+def test_icon_collection_roundtrip_and_v1_fallback(tmp_path, monkeypatch):
+    from PIL import Image
+    from timetrace import icons
+    from timetrace.sync import extensions
+    from timetrace.catalog import register
+    import base64
+
+    directory = tmp_path / "pixmaps"
+    directory.mkdir()
+    Image.new("RGBA", (100, 50), "red").save(directory/"sample.png")
+    monkeypatch.setattr(icons, "data_dirs", lambda: [tmp_path])
+    with Core(tmp_path/"local.db", headless=True) as local, Core(tmp_path/"peer.db", headless=True) as peer:
+        local.store.open_app_interval("sample", None, 100)
+        local.store.close_open_app_interval(120)
+        local.collect_icons()
+        local.collect_icons()
+        device = local.store.device
+        with peer.store.transaction():
+            conn = peer.store._conn
+            sid = register(conn, device, "sample", "sample")
+            packets = list(extensions.outgoing(local.store._conn, "hub", {}, {"icons128"}))
+            assert len(packets) == 1 and packets[0]["cursor"] == 1
+            extensions.accept(conn, "hub", packets[0], device)
+        def received():
+            url = peer.dispatch(request("catalog", {"icon":sid}))["result"]["dataUrl"]
+            return Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) if url else None
+        image = received()
+        assert image.size == (128, 128)
+        assert image.getpixel((64,64)) == (255,0,0,255) and image.getpixel((1,1))[3] == 0
+        with conn:
+            conn.execute("UPDATE icons128 SET hash='invalid'")
+        assert received() is None
+        with conn:
+            peer.replica._save_icons(conn, device, local.replica.icons(device))
+        assert received().size == (24, 24)
+
+
+def test_atomic_edits_and_request_limits(tmp_path):
+    with Core(tmp_path/"db", headless=True) as core:
+        core.store.open_app_interval("firefox", None, 1)
+        app = core.dispatch(request("catalog"))["result"]["apps"][0]
+        edits = [dict(entity=app["id"],field="label",value="Test"),
+                 dict(entity=app["id"],field="category",value="unknown")]
+        assert "error" in core.dispatch(request("edit", {"changes":edits}))
+        assert core.dispatch(request("catalog"))["result"]["apps"][0]["label"] != "Test"
+        edits[1]["value"] = "games"
+        assert "result" in core.dispatch(request("edit", {"changes":edits}))
+        assert core.dispatch(request("catalog"))["result"]["apps"][0]["category"] == "games"
+        for patch in ({"gapMinutes":525601}, {"preset":"unknown"}, {"category":"x"*129}):
+            assert core.dispatch(request("summary", dict(startMs=0,endMs=2,tz="UTC",**patch)))["error"]["code"] == "invalid_params"
+
+
+def test_legacy_config_and_autostart_are_local(tmp_path, monkeypatch):
+    if not sys.platform.startswith("linux"):
+        import pytest
+        pytest.skip("Linux desktop file")
+    from timetrace import paths
+    from timetrace.config import save_config, Config
+    from timetrace import service
+    from timetrace.backends.idle_base import NullIdleBackend
+    from timetrace.backends.window_base import NullActiveWindowBackend
+    monkeypatch.setattr(service, "desktop_backends", lambda: dict(
+        idle_backend=NullIdleBackend(), window_backend=NullActiveWindowBackend()))
+    monkeypatch.setattr(paths, "config_file_path", lambda: tmp_path/"config.toml")
+    monkeypatch.setattr(paths, "autostart_file_path", lambda: tmp_path/"autostart.desktop")
+    save_config(paths.config_file_path(), Config(theme="light", idle_threshold_minutes=12))
+    with Core(tmp_path/"data.db") as core:
+        data = core.dispatch(request("settings"))["result"]
+        assert data["theme"] == "light" and data["idleMinutes"] == 12
+        assert "error" in core.dispatch(request("settings", {"autostart":"true"}))
+        assert core.dispatch(request("settings", {"autostart":True}))["result"]["autostart"]
+        assert "--minimized" in paths.autostart_file_path().read_text()
+        assert "error" in core.dispatch(request("settings", {"autostart":False,"gapMinutes":-1}))
+        assert paths.autostart_file_path().exists()
+        assert not core.dispatch(request("settings", {"autostart":False}))["result"]["autostart"]
+        core.dispatch(request("settings", {"theme":"dark"}))
+    with Core(tmp_path/"data.db") as core:
+        assert core.dispatch(request("settings"))["result"]["theme"] == "dark"
+
+
+def test_read_backpressure_keeps_status_responsive(tmp_path, monkeypatch):
+    from timetrace import service
+    release = threading.Event()
+    def blocked(*args):
+        release.wait(1)
+        return {}
+    monkeypatch.setattr(service, "summary", blocked)
+    class Responses(io.StringIO):
+        def write(self, text):
+            if json.loads(text).get("id") == 100:
+                release.set()
+            return super().write(text)
+    out = Responses()
+    frames = [request("summary", dict(startMs=0,endMs=1,tz="UTC"), n) for n in range(90)]
+    frames.append(request("status", seq=100))
+    run_service(io.StringIO("".join(json.dumps(f)+"\n" for f in frames)),
+                out, path=tmp_path/"test.db", headless=True)
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert sorted(r["id"] for r in replies) == list(range(90))+[100]
+    assert any(r.get("error", {}).get("code") == "busy" for r in replies)
+    assert next(r for r in replies if r["id"] == 100)["result"]["recording"]
