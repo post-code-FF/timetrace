@@ -134,9 +134,10 @@ def refine(conn, device, seq, source_id, label):
         return
     fields = _fields(conn)
     old = fields[identify(device, row[0])]
-    if "category" in old and "category" not in fields[source_id]:
-        _set(conn, source_id, "category", old["category"])
-        _set(conn, source_id, "review", True)
+    for key in ("category", "label", "tags"):
+        if key in old and key not in fields[source_id]:
+            _set(conn, source_id, key, old[key])
+            _set(conn, source_id, "review", True)
     from .migrations import mark_dirty
     mark_dirty(conn, device, *row[1:])
 
@@ -145,6 +146,11 @@ def preview_split(conn, group_id):
     raw = raw_sources(conn)
     fields = _fields(conn)
     meta = project(conn, {k: dict(v) for k, v in raw.items()})
+    for item in raw.values():
+        if item["category"] == "uncategorized" and item["resource"]:
+            resource = item["resource"]
+            item["category"] = ("games" if item["device"] == owner(conn) and is_game(resource)
+                                else classify(resource))
     original = [dict(id=sid, **{k: fields[sid].get(k, raw[sid][k]) for k in ("label", "category", "tags")})
                 for sid, item in meta.items() if item["id"] == group_id]
     if len(original) < 2:
@@ -188,7 +194,8 @@ def _apply(conn, entity, field, value):
         ids = value["sources"]
         meta = project(conn, raw_sources(conn))
         if (len(set(ids)) < 2 or entity in meta or not set(ids) <= meta.keys()
-                or any(item["id"] == entity for item in meta.values())):
+                or any(item["id"] == entity for item in meta.values())
+                or any(meta[s]["id"] != s for s in ids)):
             raise ValueError("Выберите разные источники и новую группу")
         for key in ("label", "category", "tags"):
             if key in value:
@@ -203,16 +210,18 @@ def _apply(conn, entity, field, value):
         mode = value["mode"]
         if not selected or not selected <= available or mode not in ("restore", "inherit", "custom"):
             raise ValueError("Недопустимое разделение")
-        if len(available-selected) == 1:
-            selected = available
-        for sid in selected:
-            attrs = ({} if mode == "restore" else preview["group"] if mode == "inherit"
+        detached = available if len(available-selected) <= 1 else selected
+        for sid in detached:
+            attrs = ({} if mode == "restore" or sid not in selected else preview["group"] if mode == "inherit"
                      else value["custom"][sid])
             for key in ("label", "category", "tags"):
                 if key in attrs:
                     _set(conn, sid, key, _validate(key, attrs[key], categories))
             conn.execute("DELETE FROM group_members WHERE source_id=?", (sid,))
             conn.execute("INSERT OR IGNORE INTO split_sources VALUES(?)", (sid,))
+        if detached == available:
+            conn.execute("DELETE FROM assignments WHERE entity=? AND field IN ('label','category','tags')",
+                         (entity,))
     else:
         _set(conn, entity, field, _validate(field, value, categories))
 

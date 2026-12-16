@@ -99,3 +99,19 @@ def test_merge_overlap_and_revert(store):
     with pytest.raises(ValueError):
         change(store, "split", {"mode":"custom", "custom":{sid:{"category":"unknown"} for sid in ids}}, "demo")
     assert summary(db, query, 100)["appsMs"] == 40
+
+
+def test_split_only_selected_and_group_reuse(store):
+    ids = [identify(store.device, name) for name in DATA["sources"]]
+    change(store, "category", "office", ids[1])
+    change(store, "merge", {"sources":ids}, "demo")
+    change(store, "category", "games", "demo")
+    with pytest.raises(ValueError):
+        change(store, "merge", {"sources":ids}, "other")
+    change(store, "split", {"mode":"custom", "sources":ids[:1],
+                            "custom":{ids[0]:{"category":"media"}}}, "demo")
+    rows = {r["id"]:r["category"] for r in catalog(store._conn)["apps"]}
+    assert rows == {ids[0]:"media", ids[1]:"office"}
+    change(store, "category", "office", ids[0])
+    change(store, "merge", {"sources":ids}, "demo")
+    assert catalog(store._conn)["apps"][0]["category"] == "office"
