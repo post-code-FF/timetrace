@@ -1,5 +1,5 @@
 CREATE TABLE app_intervals(id INTEGER PRIMARY KEY, resource_class TEXT NOT NULL, window_title TEXT, start_ts INTEGER NOT NULL, end_ts INTEGER);
-CREATE TABLE presence_intervals(id INTEGER PRIMARY KEY, state TEXT CHECK(state IN ('active','idle','sleep')), start_ts INTEGER, end_ts INTEGER);
+CREATE TABLE presence_intervals(id INTEGER PRIMARY KEY, state TEXT CHECK(state IN ('active','idle')), start_ts INTEGER, end_ts INTEGER);
 CREATE TABLE sync_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE sync_history(device TEXT, kind TEXT, id INTEGER, start_ts INTEGER, end_ts INTEGER, label TEXT, PRIMARY KEY(device,kind,id));
 CREATE TABLE sync_devices(id TEXT PRIMARY KEY,name TEXT,os TEXT,observed INTEGER,live TEXT,token_hash TEXT,hub TEXT);
@@ -8,3 +8,7 @@ INSERT INTO presence_intervals VALUES (9,'active',100,200);
 INSERT INTO sync_settings VALUES ('id','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),('cursor','8'),('hub','test');
 INSERT INTO sync_history VALUES ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','a',8,300,410,'Editor');
 INSERT INTO sync_devices VALUES ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','B','Linux',500,'{}','synthetic',NULL);
+CREATE TABLE tracking_state(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE sync_icons(device TEXT PRIMARY KEY, catalog TEXT NOT NULL, revision TEXT NOT NULL);
+INSERT INTO tracking_state VALUES ('heartbeat',510);
+INSERT INTO sync_icons VALUES ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','{}','sample');

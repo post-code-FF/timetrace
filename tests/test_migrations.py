@@ -21,7 +21,7 @@ def snapshot_legacy(path):
     with closing(sqlite3.connect(path)) as conn:
         return {t: conn.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall()
                 for t in ("app_intervals", "presence_intervals", "sync_history",
-                          "sync_settings", "sync_devices")}
+                          "sync_settings", "sync_devices", "tracking_state", "sync_icons")}
 
 
 def count_rows(path, table):
@@ -85,3 +85,13 @@ def test_late_close(tmp_path):
     store.close_open_app_interval(3000)
     assert count_rows(path, "dirty_ranges") == 2
     store.close()
+
+
+def test_replaced_boundaries(legacy):
+    migrations.migrate(legacy)
+    with closing(sqlite3.connect(legacy)) as conn:
+        conn.execute("DELETE FROM dirty_ranges")
+        conn.execute("UPDATE sync_history SET end_ts=330")
+        conn.execute("DELETE FROM app_intervals")
+        assert set(conn.execute("SELECT start_ts,end_ts FROM dirty_ranges")) == {
+            (300, 410), (300, 330), (100, 200)}

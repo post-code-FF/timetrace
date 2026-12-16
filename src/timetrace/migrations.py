@@ -52,7 +52,7 @@ CREATE TABLE interval_sources (
     version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(device,kind,id)
 );
 CREATE TABLE dirty_ranges (
-    revision INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
+    revision INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, source_id TEXT,
     start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL
 );
 CREATE TABLE daily_totals (
@@ -113,13 +113,16 @@ def _upgrade(conn: sqlite3.Connection) -> None:
     for table in ("app_intervals", "presence_intervals", "sync_history", *games):
         owner = ("(SELECT value FROM sync_settings WHERE key='id')"
                  if table in ("app_intervals", "presence_intervals") else "NEW.device")
-        for action in ("INSERT", "UPDATE"):
-            # Live rows are read separately until they have a definitive end.
+        # No source limits a rebuild to the entire device, e.g. for legacy rows.
+        source = "NEW.source_id" if table in games else "NULL"
+        for action, row in (("INSERT", "NEW"), ("UPDATE", "NEW"),
+                            ("UPDATE", "OLD"), ("DELETE", "OLD")):
             conn.execute(f"""
-                CREATE TRIGGER dirty_{table}_{action} AFTER {action} ON {table}
-                WHEN NEW.end_ts > NEW.start_ts BEGIN
-                    INSERT INTO dirty_ranges(device,start_ts,end_ts)
-                    VALUES({owner},NEW.start_ts,NEW.end_ts);
+                CREATE TRIGGER dirty_{table}_{action}_{row} AFTER {action} ON {table}
+                WHEN {row}.end_ts > {row}.start_ts BEGIN
+                    INSERT INTO dirty_ranges(device,source_id,start_ts,end_ts)
+                    VALUES({owner.replace("NEW.", row+".")},{source.replace("NEW.", row+".")},
+                           {row}.start_ts,{row}.end_ts);
                 END
             """)
 
