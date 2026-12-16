@@ -58,7 +58,7 @@ CREATE TABLE dirty_ranges (
 CREATE TABLE daily_totals (
     device TEXT NOT NULL, source_id TEXT NOT NULL, kind TEXT NOT NULL,
     day TEXT NOT NULL, tz TEXT NOT NULL, duration_ms INTEGER NOT NULL,
-    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, revision INTEGER NOT NULL,
+    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, revision INTEGER NOT NULL, segments TEXT,
     PRIMARY KEY (tz,day,device,kind,source_id)
 );
 CREATE TABLE session_breaks(device TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(device,ts));

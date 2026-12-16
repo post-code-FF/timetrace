@@ -1,0 +1,5 @@
+{
+  "game": [0,10800000], "browser": [10800000,14400000], "run": [0,18000000],
+  "screen": {"appsMs":14400000,"presenceMs":14400000},
+  "runtime": {"appsMs":21600000,"presenceMs":14400000}
+}
