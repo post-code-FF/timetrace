@@ -11,14 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.view.Gravity;
-import android.view.View;
-import android.view.WindowInsets;
-import android.widget.Button;
-import android.widget.HorizontalScrollView;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.os.SystemClock;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,12 +22,11 @@ import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -47,17 +39,11 @@ public final class MainActivity extends Activity {
     private boolean visible;
     private boolean loading;
     private String selected;
-    private String deviceLabels = "";
     private LocalDate day = LocalDate.now();
-    private TextView status;
-    private TextView address;
-    private TextView code;
-    private TextView date;
-    private TextView total;
-    private TextView apps;
-    private Button toggle;
-    private Button invite;
-    private LinearLayout selector;
+    private HubScreen screen;
+    private String invitation;
+    private long expires;
+    private String displayed;
     private final ServiceConnection service = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             hub = (HubService.LocalBinder) binder;
@@ -80,59 +66,12 @@ public final class MainActivity extends Activity {
             day = LocalDate.parse(state.getString("date", LocalDate.now().toString()));
         }
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(16), dp(20), dp(24));
-        scroll.addView(content);
-        setContentView(scroll);
-        if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return insets;
-            });
-            scroll.requestApplyInsets();
+        screen = new HubScreen(this, state == null || state.getBoolean("sync", true));
+        if (state != null) {
+            expires = state.getLong("expires");
+            invitation = state.getString("invitation");
+            if (invitation != null && SystemClock.elapsedRealtime() < expires) screen.showCode(invitation);
         }
-        TextView title = text("TimeTrace", 30);
-        content.addView(title);
-        status = text("", 17);
-        content.addView(status);
-        address = text("", 14);
-        content.addView(address);
-        TextView pairingHelp = text("На других устройствах откройте «Синхронизация» в TimeTrace "
-                + "и введите код. Подключите телефон и компьютер к одной локальной сети.", 16);
-        content.addView(pairingHelp);
-
-        invite = button("Получить код подключения", ignored -> showCode());
-        content.addView(invite);
-        code = text("", 23);
-        code.setTextIsSelectable(true);
-        code.setVisibility(View.GONE);
-        content.addView(code);
-        toggle = button("", ignored -> toggleHub());
-        content.addView(toggle);
-
-        LinearLayout dates = new LinearLayout(this);
-        dates.setGravity(Gravity.CENTER_VERTICAL);
-        dates.addView(button("‹", ignored -> changeDay(-1)));
-        date = text("", 19);
-        date.setGravity(Gravity.CENTER);
-        dates.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
-        dates.addView(button("›", ignored -> changeDay(1)));
-        content.addView(dates);
-
-        HorizontalScrollView devices = new HorizontalScrollView(this);
-        selector = new LinearLayout(this);
-        devices.addView(selector);
-        content.addView(devices);
-        total = text("", 23);
-        content.addView(total);
-        apps = text("", 16);
-        apps.setTextIsSelectable(true);
-        content.addView(apps);
     }
 
     @Override protected void onStart() {
@@ -158,6 +97,9 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("date", day.toString());
         state.putString("device", selected);
+        state.putBoolean("sync", screen.onSyncPage());
+        state.putString("invitation", invitation);
+        state.putLong("expires", expires);
         super.onSaveInstanceState(state);
     }
 
@@ -176,11 +118,12 @@ public final class MainActivity extends Activity {
         hub = null;
     }
 
-    private void toggleHub() {
+    void toggleHub() {
         if (HubService.enabled(this)) {
             unbindHub();
             HubService.enable(this, false);
-            code.setVisibility(View.GONE);
+            invitation = null;
+            screen.hideCode();
         } else {
             HubService.enable(this, true);
             connectHub();
@@ -188,13 +131,13 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
-    private void showCode() {
+    void showCode() {
         if (hub == null) return;
         String digits = hub.invite();
         if (digits == null) return;
-        code.setText(String.join(" ", digits.substring(0, 6), digits.substring(6, 12),
-                digits.substring(12, 18), digits.substring(18)) + "\nКод действует 5 минут.");
-        code.setVisibility(View.VISIBLE);
+        invitation = digits;
+        expires = SystemClock.elapsedRealtime() + 300_000;
+        screen.showCode(digits);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED && !HubService.settings(this).getBoolean("asked", false)) {
             HubService.settings(this).edit().putBoolean("asked", true).apply();
@@ -202,7 +145,12 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void changeDay(int offset) {
+    void choose(String id) {
+        selected = id;
+        refresh();
+    }
+
+    void changeDay(int offset) {
         LocalDate next = day.plusDays(offset);
         if (!next.isAfter(LocalDate.now())) day = next;
         refresh();
@@ -211,19 +159,22 @@ public final class MainActivity extends Activity {
     private void refresh() {
         if (!visible) return;
         boolean enabled = HubService.enabled(this);
-        status.setText(enabled ? (hub == null ? "Запуск центра…" : hub.status()) : "Центр остановлен");
-        toggle.setText(enabled ? "Остановить синхронизацию" : "Включить синхронизацию");
-        invite.setEnabled(enabled && hub != null && hub.status().equals("Центр синхронизации включён"));
-        address.setText(enabled ? localAddresses() : "");
-        date.setText(day.format(DateTimeFormatter.ofPattern("d MMMM uuuu", new Locale("ru"))));
+        String status = enabled ? (hub == null ? "Запуск центра…" : hub.status()) : "Центр остановлен";
+        boolean ready = enabled && hub != null && status.equals("Центр синхронизации включён");
+        if (invitation != null && SystemClock.elapsedRealtime() >= expires) {
+            invitation = null;
+            screen.hideCode();
+        }
+        screen.update(enabled, status, ready, enabled ? localAddresses() : "", day);
         if (loading) return;
         loading = true;
         String requestedDevice = selected;
         LocalDate requestedDay = day;
-        reader.execute(() -> load(requestedDay, requestedDevice));
+        String previous = displayed;
+        reader.execute(() -> load(requestedDay, requestedDevice, previous));
     }
 
-    private void load(LocalDate requestedDay, String requestedDevice) {
+    private void load(LocalDate requestedDay, String requestedDevice, String previous) {
         try {
             List<JSONObject> sources = database.devices();
             ZoneId zone = ZoneId.systemDefault();
@@ -232,55 +183,40 @@ public final class MainActivity extends Activity {
             long active = database.totals(sources, requestedDevice, "p", start, end).getOrDefault("active", 0L);
             List<Map.Entry<String, Long>> byApp = new ArrayList<>(
                     database.totals(sources, requestedDevice, "a", start, end).entrySet());
-            byApp.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+            byApp.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
+            // Keep selectable labels and scroll position intact between identical polls.
+            StringBuilder key = new StringBuilder().append(start).append(':').append(end)
+                    .append(':').append(requestedDevice).append(':').append(active).append(byApp);
+            for (JSONObject source : sources) {
+                String id = source.getString("id");
+                if (requestedDevice == null || requestedDevice.equals(id)) {
+                    key.append(id).append(source.getString("name")).append(source.getString("os"))
+                            .append(source.getLong("observed")).append(database.iconRevision(id));
+                }
+            }
+            String revision = key.toString();
+            DayTimeline timeline = revision.equals(previous) ? null
+                    : new DayTimeline(database, sources, requestedDevice, start, end, zone, byApp);
             ui.post(() -> {
                 loading = false;
                 if (!visible) return;
-                updateDeviceButtons(sources);
-                if (!requestedDay.equals(day) || !java.util.Objects.equals(requestedDevice, selected)) {
+                if (!requestedDay.equals(day) || !Objects.equals(requestedDevice, selected)) {
                     refresh();
                     return;
                 }
-                total.setText("Экранное время   " + duration(active));
-                if (sources.isEmpty()) {
-                    apps.setText("Подключённые устройства появятся здесь.");
-                    return;
+                screen.devices(sources, selected);
+                if (timeline != null) {
+                    screen.history(timeline, byApp, active, sources.isEmpty());
+                    displayed = revision;
                 }
-                List<String> lines = new ArrayList<>();
-                for (Map.Entry<String, Long> row : byApp) {
-                    lines.add(row.getKey() + "   " + duration(row.getValue()));
-                }
-                apps.setText(String.join("\n", lines));
             });
         } catch (RuntimeException | JSONException e) {
             ui.post(() -> {
                 loading = false;
-                apps.setText("Не удалось прочитать историю TimeTrace");
+                displayed = null;
+                if (visible) screen.error();
             });
         }
-    }
-
-    private void updateDeviceButtons(List<JSONObject> sources) {
-        StringBuilder labels = new StringBuilder(String.valueOf(selected));
-        for (JSONObject source : sources) labels.append(source.optString("id"))
-                .append(source.optString("name")).append(source.optString("os"));
-        if (labels.toString().equals(deviceLabels)) return;
-        deviceLabels = labels.toString();
-        selector.removeAllViews();
-        if (sources.isEmpty()) return;
-        addDeviceButton("Все", null);
-        for (JSONObject source : sources) {
-            addDeviceButton(source.optString("name") + " · " + source.optString("os"), source.optString("id"));
-        }
-    }
-
-    private void addDeviceButton(String label, String id) {
-        Button button = button(label, ignored -> {
-            selected = id;
-            refresh();
-        });
-        button.setEnabled(!java.util.Objects.equals(id, selected));
-        selector.addView(button);
     }
 
     private static String localAddresses() {
@@ -296,28 +232,5 @@ public final class MainActivity extends Activity {
             return "";
         }
         return addresses.isEmpty() ? "" : "IPv4  " + String.join(", ", addresses);
-    }
-
-    private static String duration(long ms) {
-        long seconds = ms / 1000;
-        return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60);
-    }
-
-    private int dp(int px) { return Math.round(px * getResources().getDisplayMetrics().density); }
-
-    private TextView text(String value, int size) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setPadding(0, dp(6), 0, dp(6));
-        return view;
-    }
-
-    private Button button(String label, View.OnClickListener action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setOnClickListener(action);
-        return button;
     }
 }
