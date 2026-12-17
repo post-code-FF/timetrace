@@ -9,7 +9,7 @@ pub fn open(app: &AppHandle, probe: bool) -> tauri::Result<()> {
         return window.set_focus();
     }
     WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-        .title("TimeTrace")
+        .title(app.config().product_name.as_deref().unwrap_or("TimeTrace"))
         .inner_size(1180.0, 780.0)
         .visible(!probe)
         .on_navigation(|url| {
@@ -23,6 +23,13 @@ pub fn open(app: &AppHandle, probe: bool) -> tauri::Result<()> {
 }
 
 pub fn raise(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if let Some(viewer) = app.try_state::<std::sync::Arc<crate::viewer::Viewer>>() {
+        if let Err(e) = viewer.open(app) {
+            eprintln!("Не удалось открыть окно TimeTrace. {e}");
+        }
+        return;
+    }
     if let Err(e) = open(app, false) {
         eprintln!("Не удалось открыть окно TimeTrace. {e}");
     }
@@ -58,7 +65,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&open, &exit])?;
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("TimeTrace")
+        .tooltip(app.config().product_name.as_deref().unwrap_or("TimeTrace"))
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => raise(app),

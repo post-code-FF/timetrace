@@ -6,7 +6,8 @@ from collections import defaultdict
 
 from .statistics.intervals import identify, owner, raw_sources
 from .sync.storage import platform_name
-from .app_names import is_game
+from .app_names import display_name, installed_games, is_game
+from .desktop_entries import find_entry, game_executable
 
 CATEGORIES = {
     "games": ("Игры", "#9575ff", "gamepad"),
@@ -29,7 +30,7 @@ RULES = {
     "communication": "telegram discord slack teams",
     "media": "vlc mpv spotify",
     "design": "gimp inkscape blender krita",
-    "platforms": "steam lutris epicgameslauncher heroic",
+    "platforms": "steam lutris epicgameslauncher heroic portproton bottles",
     "system": "explorer plasmashell finder",
     "utilities": "konsole wezterm alacritty",
 }
@@ -76,6 +77,7 @@ def project(conn, meta):
     separated = {s for s, in conn.execute("SELECT source_id FROM split_sources")}
     possible = defaultdict(list)
     me = owner(conn)
+    aliases = installed_games()
     for sid, row in meta.items():
         resource = row["resource"] or ""
         if row["category"] == "uncategorized":
@@ -83,11 +85,15 @@ def project(conn, meta):
         row.update({k: v for k, v in fields[sid].items() if k in ("category", "label", "tags", "review")})
         if (sid not in members and sid not in separated and (row["device"] == me or fields[sid].get("verified"))
                 and re.fullmatch(r"steam_app_[0-9]+", resource)):
-            possible[resource].append(sid)
-    for name, ids in possible.items():
+            possible["steam", resource].append(sid)
+        elif sid not in members and sid not in separated and row["device"] == me:
+            game = aliases.get(resource.casefold())
+            if game:
+                possible["game-"+me, game].append(sid)
+    for (namespace, name), ids in possible.items():
         if len(ids) > 1 and not any(len({fields[s][k] for s in ids if k in fields[s]}) > 1
                                     for k in ("label", "category")):
-            members.update(dict.fromkeys(ids, identify("steam", name)))
+            members.update(dict.fromkeys(ids, identify(namespace, name)))
     groups = defaultdict(list)
     for source, app in members.items():
         if source in meta:
@@ -114,10 +120,40 @@ def catalog(conn):
                 devices=devices, tags=sorted({tag for r in rows.values() for tag in r["tags"]}))
 
 
-def game_candidates(conn):
+def game_candidates(conn, *, observed=None):
+    """Probe installed games without populating the catalog with unplayed titles.
+
+    During a sample the writer registers only confirmed processes. An existing
+    window identity takes precedence over the desktop file's suggested identity.
+    """
     me = owner(conn)
-    return {item["resource"].casefold(): sid for sid, item in project(conn, raw_sources(conn)).items()
-            if item["device"] == me and item["category"] == "games" and item["resource"]}
+    local = {item["resource"].casefold(): (sid, item["category"])
+             for sid, item in project(conn, raw_sources(conn)).items()
+             if item["device"] == me and item["resource"]}
+    result = {key: sid for key, (sid, category) in local.items() if category == "games"}
+    aliases_by_name = installed_games()
+    for key, sid in list(result.items()):
+        if key not in aliases_by_name and (entry := find_entry(key)):
+            if exe := game_executable(entry.values.get("Exec", "")):
+                result.setdefault(exe, sid)
+    groups = defaultdict(list)
+    for alias, resource in aliases_by_name.items():
+        groups[resource].append(alias)
+    for resource, aliases in groups.items():
+        existing = next((local[a] for a in aliases if a in local), None)
+        if existing:
+            sid, category = existing
+            if category != "games":
+                continue
+        else:
+            sid = identify(me, resource)
+            if observed is not None:
+                if sid not in observed:
+                    continue
+                register(conn, me, resource, display_name(resource), "games")
+        for alias in aliases:
+            result[alias] = sid
+    return result
 
 
 def refine(conn, device, seq, source_id, label):

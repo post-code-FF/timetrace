@@ -20,7 +20,7 @@ export function Icon({name}:{name:keyof typeof paths}) {
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>
 }
-export const sections = {timeline:'Таймлайн',stats:'Статистика',grid:'Категории',sync:'Синхронизация',settings:'Настройки'}
+export const sections = {timeline:'Таймлайн',game:'Игры',stats:'Статистика',grid:'Категории',sync:'Синхронизация',settings:'Настройки'}
 export type Page = keyof typeof sections
 export function Navigation({page,go,devices,choose}:{
   page:Page;go:(p:Page)=>void;devices:string[];choose:(d:string[])=>void

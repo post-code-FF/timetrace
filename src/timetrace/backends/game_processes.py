@@ -19,13 +19,16 @@ class ProcessObservation:
 def match_process(exe, args, steam_id, games):
     name = ntpath.basename(exe).casefold()
     if name in {"wine", "wine64", "wine-preloader", "wine64-preloader"}:
-        name = next((ntpath.basename(s).casefold() for s in args[1:]
+        name = next((ntpath.basename(s).casefold() for s in args
                      if s.casefold().endswith(".exe")), "")
     stem = name.removesuffix(".exe")
     if (not name or stem.startswith(("python", "proton"))
-            or stem in {"bash", "sh", "env", "bwrap", "reaper", "gamemoderun", "steam", "proton", "wineserver", "explorer", "services",
-                             "winedevice", "rpcss", "conhost", "svchost", "plugplay",
-                             "pressure-vessel", "steam-runtime-supervisor", "steamservice"}
+            or stem in {"bash", "sh", "env", "gamescope", "lutris", "heroic", "wineboot",
+                        "start", "cmd", "steam-runtime", "steamwebhelper", "rundll32",
+                        "regsvr32", "msiexec", "winebus", "bwrap", "reaper", "gamemoderun",
+                        "steam", "wineserver", "explorer", "services", "winedevice", "rpcss",
+                        "conhost", "svchost", "plugplay", "pressure-vessel",
+                        "steam-runtime-supervisor", "steamservice"}
             or any(part in stem for part in ("launcher", "helper", "updater", "crash",
                                              "overlay", "anti_cheat", "anticheat"))):
         return None
@@ -56,11 +59,14 @@ def snapshot(games):
                 exe = name
                 if any(ntpath.basename(key) == name.casefold() for key in games):
                     complete = False
-            args = process.cmdline() if name.lower().startswith("wine") else []
+            args = process.cmdline() if ntpath.basename(exe).lower().startswith("wine") else []
             steam_id = None
             if steam:
                 try:
-                    steam_id = process.environ().get("SteamAppId")
+                    env = process.environ()
+                    steam_id = env.get("SteamAppId") or env.get("SteamGameId")
+                    if steam_id and len(steam_id) <= 20 and steam_id.isdecimal() and int(steam_id) > 0xFFFFFFFF:
+                        steam_id = str(int(steam_id) >> 32)
                 except (psutil.AccessDenied, NotImplementedError):
                     complete = False
             source = match_process(exe, args, steam_id, games)

@@ -59,8 +59,8 @@ function Facts({ app }: { app: Details }) {
   </section>
 }
 
-export function AppDetails({ appId, query, onBack, daily, children }: {
-  appId: string; query: Query; onBack: () => void; daily?: boolean; children?: ReactNode
+export function AppDetails({ appId, query, onBack, daily, game, children }: {
+  appId: string; query: Query; onBack: () => void; daily?: boolean; game?: boolean; children?: ReactNode
 }) {
   const { bridge, revision, catalog } = useWorkspace()
   const [editing, edit] = useState(false)
@@ -70,8 +70,8 @@ export function AppDetails({ appId, query, onBack, daily, children }: {
   const compare = query.preset !== 'all'
   return <>
     <header className="page-head">
-      <button onClick={onBack}>‹ Назад {daily?'к таймлайну':'к статистике'}</button>
-      {!daily && <Filters query={query} details />}
+      <button onClick={onBack}>‹ Назад {daily?'к таймлайну':game?'к играм':'к статистике'}</button>
+      {!daily && !game && <Filters query={query} details />}
     </header>
     {!app ? <LoadState {...load} /> : <article className="stack" aria-label={app.label}>
       <div className="detail-title">
@@ -83,7 +83,8 @@ export function AppDetails({ appId, query, onBack, daily, children }: {
         </div>
       </div>
       <div className="metrics">
-        <Metric title="За период" ms={app.appsMs}>{rangeLabel(query)}</Metric>
+        {game ? <Metric title="Самая долгая игра" ms={app.lifetimeLongestMs}>За один сеанс</Metric> :
+          <Metric title="За период" ms={app.appsMs}>{rangeLabel(query)}</Metric>}
         <Metric title="За всё время" ms={app.lifetimeMs}>
           {app.lifetimeCoverage === 'partial' ? 'Неполные данные' : 'Вся история'}
         </Metric>

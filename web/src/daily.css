@@ -41,7 +41,7 @@ aside button[aria-current=page] svg,aside button[aria-pressed=true] svg {color:v
 .strip .sleep:hover:not(:disabled){background:var(--sleep)}
 .strip em {position:absolute;height:100%;border-left:1px dashed #ffffff47;pointer-events:none}
 .strip .dim {opacity:.28}
-.day-totals {border-top:1px solid var(--line);padding-top:17px;gap:30px;flex-wrap:wrap}
+.day-totals {border-bottom:1px solid var(--line);padding-bottom:17px;margin-bottom:17px;gap:30px;flex-wrap:wrap}
 .day-totals span {gap:9px;font-size:.94rem;color:var(--muted)}
 .day-totals b {font-size:1.04rem;color:var(--text);font-weight:620}
 .day-totals svg {color:var(--accent)}
@@ -53,7 +53,7 @@ aside button[aria-current=page] svg,aside button[aria-pressed=true] svg {color:v
 .quick-search svg {position:absolute;left:11px;width:17px}
 .quick-search input {width:162px;padding-left:36px;background:var(--shade)}
 .daily-list select {padding:6px 9px}
-.daily-row {width:100%;display:grid;grid-template-columns: minmax(0,1.4fr) minmax(0,1.12fr) .72fr .72fr 18px;gap:24px;align-items:center;text-align:right;padding:11px 0;border:none;border-top:1px solid var(--line);border-radius:0;background:none}
+.daily-row {width:100%;display:grid;grid-template-columns: minmax(0,1.5fr) minmax(0,1.15fr) minmax(0,1fr) .74fr .8fr 18px;gap:24px;align-items:center;text-align:right;padding:11px 0;border:none;border-top:1px solid var(--line);border-radius:0;background:none}
 .daily-labels,.daily-labels button {color:var(--muted);font-size:.89rem;border:none;background:none;padding:0;text-align:right}
 .daily-labels>span {text-align:left}
 .daily-row .app-name {text-align:left;gap:13px}
@@ -110,6 +110,48 @@ button.daily-row:hover:not(:disabled),button.daily-row.highlight {background-col
   .daily-labels,.daily-labels button {font-size:.79rem;line-height:1.25}
   .daily-labels>span:nth-child(2) {text-align:right}
   nav button {font-size:.7rem;overflow-wrap:normal}
-  nav button:nth-child(4) {font-size:0;gap:4px}
-  nav button:nth-child(4)::after {content:"Синхр.";font-size:.7rem}
+  nav button[aria-label="Синхронизация"] {font-size:0;gap:4px}
+  nav button[aria-label="Синхронизация"]::after {content:"Синхр.";font-size:.7rem}
+}
+.app-icon {overflow:hidden;grid-template:100% / 100%}
+.app-icon img {border-radius:20%;display:block}
+.daily-list .category-name {display:block;font-size:.9rem;color:var(--muted)}
+.daily-list .category-name i {width:8px;height:8px;margin-right:7px}
+.daily-list:not(.games) .daily-labels button:first-of-type {text-align:left}
+.use-day {width:100%;margin-bottom:10px}
+.games .daily-row {grid-template-columns:minmax(0,2fr) minmax(0,1.3fr) 1fr 18px}
+.games .daily-row>:nth-child(2) {text-align:left}
+.games .daily-row>:nth-child(3) {text-align:right}
+.games p {margin-bottom:18px}
+.game-note {display:block;border-top:1px solid var(--line);padding:14px 0 6px}
+@media(max-width:900px){
+  nav button {flex:1;min-width:0}
+}
+@media(max-width:720px){
+  .daily-list:not(.games) .daily-row {grid-template-columns:minmax(0,1fr) 54px 60px 66px}
+  .daily-list .daily-row .category-name,.daily-list:not(.games) .daily-labels button:first-of-type {display:none}
+
+  .games .daily-row {grid-template-columns:minmax(0,1fr) auto}
+  .games .daily-row>:nth-child(2) {display:none}
+  .games .panel-head {gap:12px}
+}
+@media(max-width:490px){
+  nav button {font-size:0!important}
+  nav button[aria-label="Синхронизация"]::after {display:none}
+  nav button svg {width:22px;height:22px}
+  .daily-list:not(.games) .toolbar {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
+  .daily-list .quick-search {grid-column:1/-1}
+  .daily-list .period .popup-content {max-width:calc(100vw - 65px)}
+}
+.daily-list .period .popup-content {
+  position:fixed;left:50%;right:auto;top:50%;transform:translate(-50%,-50%);
+  max-height:85vh;box-shadow:0 0 0 100vmax #0006
+}
+.games .daily-labels {padding:6px 0 10px}
+@media(min-width:721px) and (max-width:1080px){
+  .daily-row {gap:10px;font-size:.91rem}
+  .daily-row .app-name {gap:8px}
+  .daily-row .share>span {display:none}
+  .daily-row .share {justify-content:flex-start}
+  .daily-list:not(.games) .daily-row {grid-template-columns:1.55fr 1.3fr .62fr .86fr .92fr 16px}
 }

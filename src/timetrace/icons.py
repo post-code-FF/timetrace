@@ -1,3 +1,7 @@
+import os
+import subprocess
+from functools import lru_cache
+from time import monotonic
 import sys
 from glob import escape
 from collections.abc import Sequence
@@ -115,36 +119,100 @@ def app_icon():
     return QIcon.fromTheme("timetrace")
 
 
-def icon_png(resource_class: str, size: int = 128) -> bytes:
-    """Decode bounded local raster icons only. Never resolve a path from the UI."""
+def _theme():
+    import configparser
+    config = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for filename, section, key in (("kdeglobals", "Icons", "Theme"),
+                                   ("gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name")):
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            parser.read(config / filename, encoding="utf-8")
+            value = parser.get(section, key, fallback="")
+            if value and Path(value).name == value and value not in (".", ".."):
+                return value
+        except (configparser.Error, OSError, UnicodeError):
+            pass
+    return "breeze"
+
+
+@lru_cache(maxsize=2)
+def _icon_dirs(dirs, home, generation):
+    # Support both 64x64/apps (hicolor) and apps/64 (Breeze).
+    roots = [home / ".icons", *(d / "icons" for d in dirs)]
+    theme = _theme()
+    result = []
+    sizes = ("128x128", "scalable", "128", "96x96", "96", "64x64", "64", "256x256",
+             "48x48", "48", "512x512", "32x32", "32")
+    def priority(path):
+        size = path.parent.name if path.name == "apps" else path.name
+        return sizes.index(size) if size in sizes else len(sizes)
+    for name in dict.fromkeys(("hicolor", theme, "breeze", "Adwaita", "AdwaitaLegacy")):
+        for root in roots:
+            base = root / name
+            paths = [*base.glob("*/apps"), *base.glob("apps/*"), *base.glob("*/legacy")]
+            result.extend(sorted(paths, key=priority))
+    result.extend(roots)
+    result.extend(d / "pixmaps" for d in dirs)
+    return tuple(p for p in result if p.is_dir())
+
+
+def _icon_paths(resource, key):
+    if key and Path(key).is_absolute():
+        yield Path(key)
+    names = [key, resource.removesuffix(".desktop"), resource.casefold().removesuffix(".desktop")]
+    if resource.startswith("org.kde.") and '/' not in resource:
+        names.append(resource.removesuffix(".desktop").rsplit(".", 1)[-1])
+    directories = _icon_dirs(tuple(data_dirs()), Path.home(), int(monotonic() // 60))
+    for name in dict.fromkeys(names):
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            continue
+        for directory in directories:
+            for suffix in (".png", ".svg", ".svgz", ".xpm", ".ico", ""):
+                candidate = directory / (name + suffix)
+                if candidate.is_file():
+                    yield candidate
+    from timetrace.app_names import cached_steam_icons
+    yield from cached_steam_icons(resource)
+
+
+@lru_cache(maxsize=48)
+def _decode(path, size, modified):
     from io import BytesIO
+    from PIL import Image
+    from timetrace.subprocess_env import system_subprocess_env
+
+    source = path
+    if path.suffix.casefold() in (".svg", ".svgz"):
+        # No base URI: the renderer cannot load adjacent files from a desktop icon.
+        result = subprocess.run(["rsvg-convert", "-a", "-w", str(size), "-h", str(size)],
+                                input=path.read_bytes(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=system_subprocess_env(),
+                                check=True, timeout=3)
+        source = BytesIO(result.stdout)
+    with Image.open(source, formats=("PNG", "ICO", "WEBP", "JPEG", "XPM")) as image:
+        if max(image.size) > 2048:
+            return b""
+        image.thumbnail((size, size), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        image.convert("RGBA").save(buf, "PNG")
+        return buf.getvalue()
+
+
+def icon_png(resource_class: str, size: int = 128) -> bytes:
+    """Resolve local desktop metadata only. Never take a path from the UI."""
     from PIL import Image
     from timetrace.app_names import steam_icon_name
 
     if type(size) is not int or not 1 <= size <= 128 or not resource_class:
         return b""
-    entry = find_desktop_entry(resource_class)
-    key = (icon_name_from_desktop_entry(entry) if entry else None) or steam_icon_name(resource_class)
-    name = key or resource_class.removesuffix(".desktop")
-    paths = []
-    if key and Path(key).is_absolute():
-        paths.append(Path(key))
-    elif name not in ("", ".", "..") and "/" not in name and "\\" not in name:
-        for directory in data_dirs():
-            for n in (128, 256, 96, 64, 48, 32, 512):
-                paths.append(directory / f"icons/hicolor/{n}x{n}/apps" / (name+".png"))
-            paths.append(directory / "pixmaps" / (name+".png"))
-    for path in paths:
+    entry = find_entry(resource_class)
+    key = (entry.values.get("Icon") if entry else None) or steam_icon_name(resource_class)
+    for path in _icon_paths(resource_class, key):
         try:
-            if not path.is_file() or path.stat().st_size > 4_194_304:
+            if not path.is_file() or (stat := path.stat()).st_size > 4_194_304:
                 continue
-            with Image.open(path, formats=("PNG", "ICO", "WEBP", "JPEG")) as img:
-                if max(img.size) > 2048:
-                    continue
-                img.thumbnail((size, size))
-                buf = BytesIO()
-                img.convert("RGBA").save(buf, "PNG")
-                return buf.getvalue()
-        except (OSError, ValueError, Image.DecompressionBombError):
+            if png := _decode(path, size, stat.st_mtime_ns):
+                return png
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, subprocess.SubprocessError):
             continue
     return b""

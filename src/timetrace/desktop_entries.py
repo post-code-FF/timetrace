@@ -31,7 +31,7 @@ def read_entry(path: Path) -> dict[str, str]:
         return {}
 
 
-def _executable(command: str) -> str:
+def executable(command: str) -> str:
     try:
         args = shlex.split(command)
     except ValueError:
@@ -47,6 +47,16 @@ def _executable(command: str) -> str:
     if Path(args[0]).name == 'snap' and len(args) > 2 and args[1] == 'run':
         return args[2]
     return Path(args[0]).name
+
+
+def game_executable(command: str) -> str:
+    """Never use a shared launcher as evidence that its game is running."""
+    exe = executable(command).casefold()
+    if exe in {"steam", "lutris", "heroic", "bottles", "portproton", "wine", "wine64",
+               "sh", "bash", "java", "mono", "gamescope", "gamemoderun", "xdg-open",
+               "electron", "node", "flatpak", "snap"} or exe.startswith("python"):
+        return ""
+    return exe
 
 
 @dataclass
@@ -69,7 +79,7 @@ def entries(dirs: tuple[Path, ...]) -> list[DesktopEntry]:
     return _entries(dirs, int(monotonic() // 30))
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=2)
 def _entries(dirs: tuple[Path, ...], generation: int) -> list[DesktopEntry]:
     result = []
     seen = set()
@@ -90,7 +100,14 @@ def _entries(dirs: tuple[Path, ...], generation: int) -> list[DesktopEntry]:
                 continue
             if values.get('Type', 'Application') != 'Application':
                 continue
-            result.append(DesktopEntry(path, desktop_id, values))
+            # Desktop files can contain hundreds of translations and action descriptions.
+            item = DesktopEntry(path, desktop_id, values)
+            display = item.name()
+            item.values = {k: v for k, v in values.items() if k in (
+                "Exec", "Icon", "StartupWMClass", "X-Flatpak", "X-SnapInstanceName", "Categories", "NoDisplay")}
+            item.values["Name"] = display or ""
+            result.append(item)
+    result.sort(key=lambda item: item.values.get("NoDisplay", "").lower() == "true")
     return result
 
 
@@ -110,6 +127,6 @@ def find_entry(resource_class: str, search_dirs=None) -> DesktopEntry | None:
             if entry.values.get(field, '').casefold() == target:
                 return entry
     for entry in candidates:
-        if _executable(entry.values.get('Exec', '')).casefold() == target:
+        if executable(entry.values.get('Exec', '')).casefold() == target:
             return entry
     return None

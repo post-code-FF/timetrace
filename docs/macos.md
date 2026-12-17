@@ -1,5 +1,7 @@
 # TimeTrace для macOS
 
+Для версии 1.0.0 см. [сборку Tauri для macOS и Windows](build-desktop-1.0.0.md). Ниже описана версия 0.1.10.
+
 ## Установка
 
 Готовый DMG предназначен для Mac с Apple Silicon и macOS 12 или новее. [Скачать TimeTrace 0.1.10](https://github.com/post-code-FF/timetrace/releases/download/v0.1.10/TimeTrace-0.1.10-macOS-arm64.dmg)

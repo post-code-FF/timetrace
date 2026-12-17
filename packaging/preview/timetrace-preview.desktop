@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TimeTrace Preview
+Comment=TimeTrace 1.0.0 with a separate activity history
+Comment[ru]=TimeTrace 1.0.0 с отдельной историей активности
+Exec=/usr/bin/timetrace-preview
+Icon=/usr/share/pixmaps/timetrace-preview.png
+Categories=Utility;
+Terminal=false
+StartupWMClass=timetrace-preview

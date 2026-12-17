@@ -1,18 +1,17 @@
 # Uses the same payload as the Debian installer; no choice of runtime is needed.
 pkgname=timetrace-git
-pkgver=0.1.10
-pkgrel=2
+pkgver=1.0.0
+pkgrel=1
 pkgdesc="Time tracker for Linux desktops on X11 and Wayland"
 arch=('x86_64')
 url="https://github.com/post-code-FF/timetrace"
 license=('MIT')
-depends=('glibc>=2.31' 'libglvnd' 'libxkbcommon' 'libxcb' 'fontconfig' 'freetype2' 'dbus' 'glib2' 'wayland')
+depends=('glibc>=2.35' 'gtk3' 'librsvg' 'webkit2gtk-4.1' 'libsoup3' 'libappindicator' 'wayland' 'dbus')
 provides=('timetrace')
 conflicts=('timetrace')
-install=timetrace.install
 options=('!strip' '!debug')
 source=("timetrace_${pkgver}_amd64.deb::https://github.com/post-code-FF/timetrace/releases/download/v${pkgver}/timetrace_${pkgver}_amd64.deb")
-sha256sums=('08eca801cb56b65567055b6839a35bf3cc9d27f75998a6dd7842a4f9e336ecee')
+sha256sums=('88ed0602839531163f26ddc76e3ba0eb56dfc4b68a64af81c4ba9edd438846f0')
 
 package() {
     bsdtar -xf "$srcdir/data.tar.xz" -C "$pkgdir"

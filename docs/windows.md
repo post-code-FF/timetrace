@@ -1,5 +1,7 @@
 # TimeTrace для Windows
 
+Для версии 1.0.0 см. [сборку Tauri для macOS и Windows](build-desktop-1.0.0.md). Ниже описана версия 0.1.10.
+
 ## Готовый файл
 
 `TimeTrace.exe` — один x64-файл для Windows 10 и 11. Python и Docker пользователю не нужны.

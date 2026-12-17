@@ -1,0 +1,11 @@
+pkgname=timetrace-preview
+pkgver=1.0.0
+pkgrel=3
+pkgdesc="TimeTrace Preview with an independent activity history"
+arch=('x86_64')
+license=('MIT')
+depends=('glibc>=2.35' 'gtk3' 'librsvg' 'webkit2gtk-4.1' 'libsoup3' 'libappindicator' 'wayland' 'dbus')
+options=('!strip' '!debug')
+package() {
+    cp -R --preserve=mode,timestamps "$startdir/../stage/usr" "$pkgdir/"
+}

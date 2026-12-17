@@ -6,20 +6,20 @@ from timetrace.db import Store
 
 
 class GameTracker:
-    def __init__(self, store: Store, sources):
+    def __init__(self, store: Store, sources=None, *, confirm=None):
         self.store = store
-        self.sources = sources
+        self.sources = confirm or (lambda ids: sources())
         self.previous = {}
 
     def observe(self, now_ms: int, observations: list[ProcessObservation], complete: bool) -> None:
-        known = set(self.sources())
-        current = defaultdict(set)
-        for item in observations:
-            if item.source_id in known:
-                current[item.source_id].add((item.pid, item.started_ms))
-        if not complete:
-            known.intersection_update(current)
         with self.store.transaction():
+            known = set(self.sources({item.source_id for item in observations}))
+            current = defaultdict(set)
+            for item in observations:
+                if item.source_id in known:
+                    current[item.source_id].add((item.pid, item.started_ms))
+            if not complete:
+                known.intersection_update(current)
             for source, identities in self.previous.items():
                 if identities.isdisjoint(current.get(source, ())):
                     # A different process replaced the old one between observations.

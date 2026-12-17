@@ -6,13 +6,14 @@ Steam/Proton отдаёт окну класс ``steam_app_<id>``, Wine — им�
 ``.desktop``-файлам (Steam, PortProton, Lutris, Bottles и т. п.).
 """
 
-import configparser
 import re
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from timetrace.desktop_entries import application_dirs, find_entry
+from timetrace.desktop_entries import application_dirs, entries, find_entry, game_executable
 
 _STEAM_APP_RE = re.compile(r"^steam_app_(\d+)$")
 _RUNGAMEID_RE = re.compile(r"steam://rungameid/(\d+)")
@@ -42,16 +43,22 @@ class AppNameResolver:
         self._steam_roots = list(steam_roots if steam_roots is not None else _STEAM_ROOTS)
         self._desktop_dirs = list(desktop_dirs if desktop_dirs is not None else _DESKTOP_DIRS)
         self._steam_names: dict[int, str] | None = None
-        self._games: set[str] = set()
+        self._games: dict[str, str] = {}
+        self._lock = threading.RLock()
+        self._expires = 0
         self._steam_icons: dict[int, str] = {}
         self._exe_names: dict[str, tuple[str, str | None]] = {}
         self._cache: dict[str, str] = {}
 
     def display_name(self, resource_class: str, window_title: str | None = None) -> str:
-        key = f"{resource_class}\0{window_title or ''}"
+        if window_title:
+            return self._resolve(resource_class, window_title)
+        key = resource_class
         cached = self._cache.get(key)
         if cached is None:
             cached = self._resolve(resource_class, window_title)
+            if len(self._cache) >= 512:
+                self._cache.clear()
             self._cache[key] = cached
         return cached
 
@@ -59,13 +66,30 @@ class AppNameResolver:
         self._load()
         return resource_class.casefold() in self._games
 
+    def installed_games(self):
+        self._load()
+        return self._games.copy()
+
+    def cached_steam_icons(self, resource):
+        match = _STEAM_APP_RE.fullmatch(resource)
+        if match:
+            for root in self._steam_roots:
+                folder = root / "appcache/librarycache" / match.group(1)
+                for path in folder.glob("*.jpg"):
+                    if re.fullmatch(r"[a-fA-F0-9]{40}", path.stem):
+                        yield path
+
     def icon_name(self, resource_class: str) -> str | None:
         """Имя иконки из .desktop-файла игры Steam (steam_icon_<id>)."""
         match = _STEAM_APP_RE.match(resource_class)
-        if not match:
-            return None
-        self._load()
-        return self._steam_icons.get(int(match.group(1)))
+        if match:
+            self._load()
+            app_id = int(match.group(1))
+            return self._steam_icons.get(app_id, f"steam_icon_{app_id}")
+        if resource_class.casefold().endswith(".exe"):
+            self._load()
+            return self._exe_names.get(resource_class.casefold(), (None, None))[1]
+        return None
 
     def _resolve(self, resource_class: str, window_title: str | None) -> str:
         if resource_class.startswith("macos:"):
@@ -114,14 +138,23 @@ class AppNameResolver:
         return resource_class
 
     def _load(self) -> None:
-        if self._steam_names is not None:
-            return
-        names: dict[int, str] = {}
-        self._steam_names = names
-        for root in self._steam_roots:
-            self._load_steam_root(root, names)
-        for directory in self._desktop_dirs:
-            self._load_desktop_dir(directory, names)
+        with self._lock:
+            if time.monotonic() < self._expires:
+                return
+            names: dict[int, str] = {}
+            self._games = {}
+            self._steam_icons.clear()
+            self._exe_names.clear()
+            self._cache.clear()
+            for root in dict.fromkeys(p.resolve() for p in self._steam_roots):
+                self._load_steam_root(root, names)
+            self._load_desktop_games(names)
+            self._steam_names = names
+            self._expires = time.monotonic() + 60
+
+    def _steam_game(self, app_id):
+        key = f"steam_app_{app_id}"
+        self._games[key] = key
 
     def _load_steam_root(self, root: Path, names: dict[int, str]) -> None:
         libraries = [root / "steamapps"]
@@ -143,7 +176,10 @@ class AppNameResolver:
                     continue
                 found = _ACF_NAME_RE.search(text)
                 if found and found.group(1):
-                    names.setdefault(app_id, found.group(1))
+                    title = found.group(1)
+                    names.setdefault(app_id, title)
+                    if not title.casefold().startswith(("proton ", "steam linux runtime", "steamworks common", "steam runtime", "steamvr")):
+                        self._steam_game(app_id)
         try:
             shortcut_files = list((root / "userdata").glob("*/config/shortcuts.vdf"))
         except OSError:
@@ -156,22 +192,13 @@ class AppNameResolver:
             for raw_id, raw_name in _SHORTCUT_RE.findall(data):
                 name = raw_name.decode("utf-8", errors="replace")
                 if name:
-                    names.setdefault(int.from_bytes(raw_id, "little"), name)
+                    app_id = int.from_bytes(raw_id, "little")
+                    names.setdefault(app_id, name)
+                    self._steam_game(app_id)
 
-    def _load_desktop_dir(self, directory: Path, names: dict[int, str]) -> None:
-        try:
-            entries = sorted(directory.rglob("*.desktop"))
-        except OSError:
-            return
-        for path in entries:
-            parser = configparser.ConfigParser(interpolation=None, strict=False)
-            try:
-                parser.read(path, encoding="utf-8")
-            except (configparser.Error, UnicodeDecodeError, OSError):
-                continue
-            if not parser.has_section("Desktop Entry"):
-                continue
-            entry = parser["Desktop Entry"]
+    def _load_desktop_games(self, names: dict[int, str]) -> None:
+        for desktop in entries(tuple(self._desktop_dirs)):
+            entry = desktop.values
             name = entry.get("Name", "").strip()
             exec_line = entry.get("Exec", "")
             if not name or not exec_line:
@@ -186,14 +213,27 @@ class AppNameResolver:
                 app_id = game_id >> 32 if game_id > 0xFFFFFFFF else game_id
                 names.setdefault(app_id, name)
                 if is_game:
-                    self._games.add(f"steam_app_{app_id}")
+                    self._steam_game(app_id)
+                elif entry.get("Categories"):
+                    self._games.pop(f"steam_app_{app_id}", None)
                 if icon:
                     self._steam_icons.setdefault(app_id, icon)
                 continue
-            for exe in re.findall(r"([^\s/\\\"']+\.exe)\b", exec_line, re.I):
+            wine = re.findall(r"([^\s/\\\"']+\.exe)\b", exec_line, re.I)
+            for exe in wine:
                 if is_game:
-                    self._games.add(exe.casefold())
+                    self._games[exe.casefold()] = exe.casefold()
                 self._exe_names.setdefault(exe.lower(), (name, icon))
+            if not is_game or wine:
+                continue
+            exe = game_executable(exec_line)
+            if not exe and not entry.get("X-Flatpak"):
+                continue
+            resource = entry.get("StartupWMClass") or desktop.desktop_id
+            aliases = (resource, desktop.desktop_id, exe, entry.get("X-Flatpak"))
+            for alias in aliases:
+                if alias:
+                    self._games.setdefault(alias.casefold(), resource)
 
 
 _default = AppNameResolver()
@@ -209,3 +249,11 @@ def steam_icon_name(resource_class: str) -> str | None:
 
 def is_game(resource: str) -> bool:
     return _default.is_game(resource)
+
+
+def installed_games():
+    return _default.installed_games()
+
+
+def cached_steam_icons(resource):
+    return _default.cached_steam_icons(resource)

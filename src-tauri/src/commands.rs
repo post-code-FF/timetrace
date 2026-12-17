@@ -21,5 +21,10 @@ pub async fn request(window: tauri::WebviewWindow, request: Value) -> Result<Val
 
 #[tauri::command]
 pub fn quit(app: tauri::AppHandle) {
+    #[cfg(target_os = "linux")]
+    if app.try_state::<Arc<crate::viewer::Viewer>>().is_none() {
+        println!("{}", serde_json::json!({"event":"quit"}));
+        return;
+    }
     app.exit(0)
 }

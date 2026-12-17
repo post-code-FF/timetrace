@@ -3,6 +3,8 @@
 mod commands;
 mod instance;
 mod supervisor;
+#[cfg(target_os = "linux")]
+mod viewer;
 mod window;
 
 use instance::Instance;
@@ -101,6 +103,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::env::set_var(key, profile.join(key));
         }
     }
+    let is_viewer = cfg!(target_os = "linux") && has("--viewer") && !probe;
+    // GTK needs no GL context for the tray. The UI only draws HTML and SVG.
+    // Avoid loading a GPU driver and JIT compiler for a local dashboard.
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("GDK_GL").is_none() {
+            std::env::set_var("GDK_GL", "disable");
+        }
+        if is_viewer || probe {
+            for (key, value) in [
+                ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
+                ("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"),
+                ("JSC_useJIT", "false"),
+                ("__EGL_VENDOR_LIBRARY_FILENAMES", ""),
+            ] {
+                if std::env::var_os(key).is_none() {
+                    std::env::set_var(key, value);
+                }
+            }
+        }
+    }
     let app = tauri::Builder::default()
         .manage(Probe(probe))
         .invoke_handler(tauri::generate_handler![
@@ -119,6 +142,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 return Ok(());
             }
+            #[cfg(target_os = "linux")]
+            if is_viewer {
+                let events = handle.clone();
+                let exit = handle.clone();
+                let core = Supervisor::attach(
+                    move |event| {
+                        if event["event"] == "raise" {
+                            let app = events.clone();
+                            let _ = events.run_on_main_thread(move || window::raise(&app));
+                        } else {
+                            let _ = events.emit_to("main", "core-event", event);
+                        }
+                    },
+                    move || exit.exit(0),
+                );
+                app.manage(Arc::new(core));
+                window::open(&handle, false)?;
+                return Ok(());
+            }
             let Some(instance) = Instance::acquire(&app.path().app_local_data_dir()?, minimized)?
             else {
                 handle.exit(0);
@@ -126,8 +168,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             #[cfg(target_os = "linux")]
             shutdown::install();
+            #[cfg(target_os = "linux")]
+            let events = {
+                let viewer = Arc::new(viewer::Viewer::default());
+                app.manage(viewer.clone());
+                viewer
+            };
+            #[cfg(not(target_os = "linux"))]
             let events = handle.clone();
             let core = Supervisor::start(worker()?, move |event| {
+                #[cfg(target_os = "linux")]
+                events.emit(event);
+                #[cfg(not(target_os = "linux"))]
                 let _ = events.emit_to("main", "core-event", event);
             })?;
             app.manage(Arc::new(core));
@@ -135,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("Значок в области уведомлений недоступен. {err}");
             }
             if !minimized {
-                window::open(&handle, false)?;
+                window::raise(&handle);
             }
             thread::spawn(move || loop {
                 thread::sleep(Duration::from_millis(300));
@@ -144,6 +196,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     handle.exit(0);
                     break;
                 }
+                #[cfg(target_os = "linux")]
+                handle.state::<Arc<viewer::Viewer>>().reap();
                 if instance.take_raise() {
                     let app = handle.clone();
                     if handle
@@ -157,11 +211,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         })
         .build(tauri::generate_context!())?;
-    app.run(|handle, event| match event {
+    app.run(move |handle, event| match event {
         RunEvent::ExitRequested {
             code: None, api, ..
-        } => api.prevent_exit(),
+        } if !is_viewer => api.prevent_exit(),
         RunEvent::Exit => {
+            #[cfg(target_os = "linux")]
+            if let Some(viewer) = handle.try_state::<Arc<viewer::Viewer>>() {
+                viewer.stop();
+            }
             if let Some(core) = handle.try_state::<Arc<Supervisor>>() {
                 core.stop();
             }

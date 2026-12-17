@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { canShift, dateKey, localDay, period, presets, rangeLabel, shift, type Period } from '../format'
 import { useWorkspace, type Query } from '../workspace'
 
-function Popup({ label, title, children }: { label: string; title: string; children: (close: () => void) => ReactNode }) {
+export function Popup({ label, title, children }: { label: string; title: string; children: (close: () => void) => ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   function close() { setOpen(false) }
@@ -42,7 +42,7 @@ function Choices({ label, values, options, onChange }: {
   </Popup>
 }
 
-function Calendar({ query, apply }: { query: Period; apply: (next: Period) => void }) {
+export function Calendar({ query, apply }: { query: Period; apply: (next: Period) => void }) {
   const [start, setStart] = useState(dateKey(new Date(query.startMs)))
   const [last, setLast] = useState(dateKey(new Date(query.endMs - 1)))
   const today = dateKey(new Date())

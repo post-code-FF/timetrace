@@ -117,3 +117,22 @@ test('библиотека и поиск включают приложения �
   await user.click(screen.getByRole('button', { name: 'Библиотека' }))
   expect(screen.getByText('Архив')).toBeVisible()
 })
+
+test('игры показывают только часы запуска за всё время без дорожек и фильтров статистики', async () => {
+  const { user, calls } = await setup()
+  await user.selectOptions(await screen.findByLabelText('Категория'), 'web')
+  await user.click(screen.getByRole('button', {name:'Игры'}))
+  expect(await screen.findByRole('button', {name:'Игра'})).toHaveTextContent('12 ч')
+  expect(screen.queryByText('Браузер')).toBeNull()
+  expect(screen.queryByLabelText('Время в играх')).toBeNull()
+  expect(screen.queryByLabelText(/Дорожки · /)).toBeNull()
+  expect(calls).toHaveBeenCalledWith('summary', expect.objectContaining({
+    preset:'all', startMs:0, gameMode:'runtime', category:'games', tags:[],
+  }))
+  await user.click(screen.getByRole('button', {name:'Игра'}))
+  expect(await screen.findByRole('heading', {name:'Игра'})).toBeVisible()
+  expect(screen.queryByLabelText('Время в играх')).toBeNull()
+  await user.click(screen.getByRole('button', {name:/Назад/}))
+  await user.click(screen.getByRole('button', {name:'Дом'}))
+  expect(screen.getByRole('heading',{name:'Игры'})).toBeVisible()
+})

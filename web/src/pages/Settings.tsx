@@ -50,7 +50,7 @@ export function Preferences() {
         onChange={e => saveSettings({ gameMode: e.target.value as Settings['gameMode'] })}>
         <option value="screen">На экране</option><option value="runtime">Общее время запуска</option>
       </select></label>
-      <p className="muted">Режим меняет суммы и карточки игр. Дорожка приложений всегда показывает активное окно.</p>
+      <p className="muted">Только для раздела «Статистика». На таймлайне всегда показано экранное время, в «Играх» — время запуска.</p>
       <Threshold field="gapMinutes" label="Перерыв между сессиями, мин" min={0} max={525600}/>
       <small>Порог сессий синхронизируется между устройствами.</small>
       <div className="toolbar"><button disabled={busy || status.progress != null} onClick={() =>

@@ -2,7 +2,11 @@
 
 TimeTrace — трекер экранного времени для Linux, Windows и macOS. Приложение показывает время по приложениям, отмечает простой и сон и сохраняет историю по дням.
 
-Linux-версия поддерживает **X11** и **Wayland-композиторы с доступным API фокуса и простоя** (GNOME, KDE, Cinnamon, Sway, Hyprland, MangoWM, niri, COSMIC и другие). Для Windows 10/11 доступен `TimeTrace.exe` x64, а для macOS 12 и новее на Apple Silicon — установщик DMG. [Инструкция для Windows](docs/windows.md) · [Инструкция для macOS](docs/macos.md)
+Linux-версия поддерживает **X11** и **Wayland-композиторы с доступным API фокуса и простоя** (GNOME, KDE, Cinnamon, Sway, Hyprland, MangoWM, niri, COSMIC и другие).
+
+[Скачать TimeTrace 1.0.0](https://github.com/post-code-FF/timetrace/releases/tag/v1.0.0) · [Инструкция для ИИ по сборке macOS и Windows](docs/build-desktop-1.0.0.md)
+
+В версии 1.0.0 появились статистика по периодам, карточки приложений, категории, теги и раздел «Игры» с отдельным учётом времени запуска и экранного времени.
 
 Телефон с Android 8.0 или новее может хранить и передавать историю подключённых компьютеров по локальной сети. [Как сделать Android центром синхронизации](#телефон-с-android-как-центр)
 
@@ -44,9 +48,9 @@ Weston, Enlightenment Wayland, Lomiri и ряда конфигураций не�
 
 ## Установка
 
-### macOS
+### macOS и Windows
 
-Скачайте DMG для Apple Silicon, откройте его и перетащите TimeTrace в «Программы». Требуется macOS 12 или новее. [Скачать DMG](https://github.com/post-code-FF/timetrace/releases/download/v0.1.10/TimeTrace-0.1.10-macOS-arm64.dmg) · [Первый запуск и сборка из исходников](docs/macos.md)
+Ищите DMG для Apple Silicon и установщик для Windows x64 в [релизе 1.0.0](https://github.com/post-code-FF/timetrace/releases/tag/v1.0.0). Сборки добавляются по мере готовности. Предыдущие версии доступны в [релизе 0.1.10](https://github.com/post-code-FF/timetrace/releases/tag/v0.1.10).
 
 ### Linux
 
@@ -57,70 +61,39 @@ Weston, Enlightenment Wayland, Lomiri и ряда конфигураций не�
 
 Готовые пакеты — на странице [Releases](https://github.com/post-code-FF/timetrace/releases):
 
-- Debian / Ubuntu / Mint: `sudo apt install ./timetrace_0.1.10_amd64.deb`;
-- Fedora / совместимые RPM-дистрибутивы: `sudo dnf install ./timetrace-0.1.10-1.x86_64.rpm`
+- Debian / Ubuntu / Mint: `sudo apt install ./timetrace_1.0.0_amd64.deb`;
+- Fedora / совместимые RPM-дистрибутивы: `sudo dnf install ./timetrace-1.0.0-1.x86_64.rpm`
   (в openSUSE — `zypper install ./имя-пакета.rpm`);
-- Arch / CachyOS / EndeavourOS: `sudo pacman -U ./timetrace-git-0.1.10-2-x86_64.pkg.tar.zst`.
+- Arch / CachyOS / EndeavourOS: `sudo pacman -U ./timetrace-git-1.0.0-1-x86_64.pkg.tar.zst`.
 
-Начиная с 0.1.8, обновление любого из трёх пакетов автоматически перезапускает уже работающие экземпляры TimeTrace от имени их пользователей. История и настройки сохраняются; закрытое приложение при обновлении не запускается. Это работает и при переходе с пакетной версии 0.1.7. Независимые локальные копии вне `/usr/lib/timetrace` установщик не изменяет.
+Перед обновлением полностью выйдите из TimeTrace через трей. После установки запустите приложение вручную. Версия 1.0.0 использует основной каталог истории и при переходе со старой схемы сохраняет резервную копию базы рядом с оригиналом. История отдельной тестовой версии `timetrace-preview` остаётся в её каталоге.
 
-Всего **три установочных пакета**, без пользовательских вариантов сборки.
-Каждый автоматически выбирает совместимые компоненты для glibc вашей системы;
-смена окружения или обновление дистрибутива не требуют выбора другого пакета.
-Требуется Linux x86_64 с glibc ≥2.31. Имя Arch-пакета `timetrace-git` сохранено
-для обновления существующих установок и отличия от другой программы `timetrace` в AUR.
+Для Linux x86_64 нужны GTK 3 и WebKitGTK 4.1. Зависимости указаны в пакетах. Имя Arch-пакета `timetrace-git` сохранено для обновления существующих установок.
 
-### Из исходников
+## Сборка из исходников
+
+Для macOS и Windows используйте [инструкцию по сборке 1.0.0](docs/build-desktop-1.0.0.md). Интерфейс React находится в `web/`, оболочка Tauri в `src-tauri/`, служба записи и статистики в `src/timetrace/service.py`. Команда `python -m timetrace` и прежние сценарии GitHub Actions запускают или собирают старый интерфейс Qt.
+
+Для локальной разработки на Linux установите Python 3.11+, Node.js 22.12+, Rust stable и библиотеки разработки GTK 3, WebKitGTK 4.1 и AppIndicator.
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
-timetrace
+python -m pip install -e ".[dev]"
+npm --prefix web ci
+npm --prefix web run build
+cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-Требуется Python 3.11 или новее. Для macOS используйте Python 3.11–3.13.
-
-## Разработка
+Отладочная сборка хранит данные отдельно. Для сборки пакетов на Arch Linux дополнительно нужны Docker, makepkg, fakeroot и desktop-file-utils. Из корня репозитория выполните следующие команды.
 
 ```bash
-# тесты
-pip install -e ".[dev]"
-pytest
-
-# ручной запуск
-python -m timetrace
-```
-
-Структура проекта:
-
-- `src/timetrace/backends/` — бэкенды простоя, активного приложения и сна для Linux, Windows и macOS;
-- `src/timetrace/tracking/` — координатор, склеивающий события бэкендов в записи БД;
-- `src/timetrace/ui/` — главное окно, таймлайн, список приложений, трей, диалог настроек;
-- `src/timetrace/assets/` — GNOME Shell extension и KWin script, устанавливаемые бэкендами активного окна;
-- `packaging/` — скрипты сборки установщиков для Linux, Windows и macOS;
-- `android/` — приложение Android, которое хранит историю и служит центром синхронизации.
-
-## Сборка пакетов
-
-```bash
-bash packaging/build_in_docker.sh
+docker build --build-arg BASE_IMAGE=ubuntu:22.04 -f packaging/docker/Dockerfile -t timetrace-build-glibc-2.35 .
 docker build -f packaging/docker/Dockerfile.fpm -t timetrace-fpm .
-docker run --rm -v "$PWD:/source" -w /source timetrace-fpm bash packaging/build_deb_rpm.sh
-bash packaging/build_arch.sh
-bash packaging/test_packages.sh
+bash packaging/desktop/build-linux.sh
 ```
 
-Готовые `.deb`, `.rpm` и `.pkg.tar.zst` появляются в `packaging/out/`.
-Внутренние runtime собираются на Ubuntu 20.04/22.04/24.04; launcher запускает
-новейший совместимый с установленной glibc. Fontconfig и FreeType остаются
-системными, необходимые системные библиотеки объявлены зависимостями.
-Подробности — в [документации сборки](packaging/docker/README.md).
-
-GitHub Actions (`Linux release builds`) собирает runtime и три пакета при push
-в `release/**` или ручном запуске, проверяет тесты, D-Bus, shell integration,
-headless Wayland и установку в контейнерах. Артефакт содержит три установщика
-и `SHA256SUMS`. Слияние в main само по себе не публикует релиз.
+Последняя команда выводит путь к трём пакетам и файлу `SHA256SUMS`.
 
 ## Лицензия
 
@@ -132,7 +105,7 @@ MIT
 
 ### Телефон с Android как центр
 
-1. Установите TimeTrace на телефон с Android 8.0 или новее. Подключите телефон и компьютеры к одной локальной сети. [Скачать TimeTrace.apk](https://github.com/post-code-FF/timetrace/releases/latest/download/TimeTrace.apk)
+1. Установите TimeTrace на телефон с Android 8.0 или новее. Подключите телефон и компьютеры к одной локальной сети. [Скачать TimeTrace.apk](https://github.com/post-code-FF/timetrace/releases/download/v0.1.10/TimeTrace.apk)
 2. Откройте TimeTrace на телефоне. Если центр остановлен, нажмите **Включить синхронизацию**. Когда появится статус «Центр синхронизации включён», нажмите **Получить код подключения**.
 3. На компьютере откройте **Синхронизация**, введите код и нажмите **Подключиться**. Если автоматический поиск не найдёт телефон, введите показанный на телефоне адрес в поле **IPv4-адрес центра**.
 4. Для каждой следующей установки TimeTrace получите новый код на телефоне. Код действует пять минут и используется один раз.

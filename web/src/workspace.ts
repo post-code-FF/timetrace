@@ -40,9 +40,15 @@ type Totals = {
   coverage: Coverage
 }
 export type AppRow = Application & Totals & {
+  lifetimeLastMs?: number | null
   coverageStartMs: number | null
   lifetimeCoverage?: Coverage
   devices: Record<string, Pick<Device, 'name' | 'os'> & Pick<Totals, 'appsMs' | 'lifetimeMs'>>
+}
+export type Library = {
+  appsMs: number
+  presenceMs: number
+  apps: Pick<AppRow,'id'|'sourceId'|'label'|'category'|'appsMs'|'lifetimeMs'|'lifetimeLastMs'>[]
 }
 export type Bucket = { day: string; categories: Record<string, number>; appsMs: number }
 export type Summary = Totals & {

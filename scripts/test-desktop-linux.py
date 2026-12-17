@@ -13,7 +13,11 @@ from Xlib.ext import xtest
 
 assert os.environ.get('TIMETRACE_PRIVATE_BUS_TEST') == '1'
 root = Path(__file__).resolve().parents[1]
-exe = root / 'src-tauri/target/debug/timetrace'
+preview = os.environ.get('TIMETRACE_PREVIEW_EXE')
+release = os.environ.get('TIMETRACE_RELEASE_EXE')
+packaged = preview or release
+exe = Path(packaged) if packaged else root / 'src-tauri/target/debug/timetrace'
+title = 'TimeTrace Preview' if preview else 'TimeTrace'
 server = display.Display()
 
 
@@ -30,7 +34,7 @@ def wait_for(check, seconds=12):
 def visible():
     for w in server.screen().root.query_tree().children:
         try:
-            if w.get_wm_name() == 'TimeTrace' and w.get_attributes().map_state == X.IsViewable:
+            if w.get_wm_name() == title and w.get_attributes().map_state == X.IsViewable:
                 return w
         except Exception:
             continue
@@ -54,7 +58,7 @@ with tempfile.TemporaryDirectory() as temp:
                XDG_CURRENT_DESKTOP='test', GDK_BACKEND='x11', WEBKIT_DISABLE_DMABUF_RENDERER='1',
                XDG_CONFIG_HOME=temp, XDG_CACHE_HOME=temp, XDG_DATA_HOME=temp, LIBGL_ALWAYS_SOFTWARE='1')
     env.pop('WAYLAND_DISPLAY', None)
-    db = Path(temp)/'XDG_DATA_HOME/timetrace/data.db'
+    db = Path(temp)/('timetrace-preview/data.db' if preview else 'timetrace/data.db' if release else 'XDG_DATA_HOME/timetrace/data.db')
     def history():
         if not db.is_file():
             return []
@@ -64,7 +68,7 @@ with tempfile.TemporaryDirectory() as temp:
             return conn.execute('SELECT id,start_ts,end_ts FROM presence_intervals ORDER BY id').fetchall()
 
     def workers():
-        return [p.pid for p in psutil.Process(shell.pid).children() if 'timetrace.service' in p.cmdline()]
+        return [p.pid for p in psutil.Process(shell.pid).children() if (p.name() == 'timetrace-core' if packaged else 'timetrace.service' in p.cmdline())]
 
     shell = subprocess.Popen([exe,'--minimized'], env=env)
     try:
@@ -87,7 +91,7 @@ with tempfile.TemporaryDirectory() as temp:
             win = wait_for(visible)
             time.sleep(2)
             assert workers() == [pid] and history()[0] == before and len(history()) == 2, (pid, workers(), before, history())
-            print('Window', win.id, 'worker', pid, flush=True)
+            print('Window', win.id, win.get_wm_class(), 'worker', pid, flush=True)
             if os.environ.get('TIMETRACE_CAPTURE'):
                 dest = Path(os.environ['TIMETRACE_CAPTURE'])
                 for width, height in ([(360,800), (768,1024), (680,480)] if n == 0 else [(1360,960)]):
@@ -101,7 +105,7 @@ with tempfile.TemporaryDirectory() as temp:
                 wait_for(lambda: not visible())
                 time.sleep(1)
                 assert shell.poll() is None
-                assert not any('WebKitWebProcess' in p.name() for p in psutil.Process(shell.pid).children())
+                assert not any('WebKit' in p.name() for p in psutil.Process(shell.pid).children(recursive=True))
             else:
                 quit_ui(win)
         assert shell.wait(timeout=8) == 0

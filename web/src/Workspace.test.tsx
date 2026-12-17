@@ -39,7 +39,7 @@ function setup(mobile = false, grouped = false) {
   return userEvent.setup()
 }
 
-test('таймлайн открывается первым, связывает полоски и список, сохраняет экранный фокус при смене счётчика', async () => {
+test('таймлайн открывается первым, связывает полоски и список, фильтрует экранное время по категориям', async () => {
   const user = setup()
   const segment = await screen.findByRole('button',{name:/Игра · 00:02/})
   expect(screen.getByLabelText(/Простой · /)).toBeVisible()
@@ -48,8 +48,10 @@ test('таймлайн открывается первым, связывает �
   expect(screen.getByRole('tooltip')).toHaveTextContent('01:02:00')
   expect(screen.getByRole('button',{name:'Игра'})).toHaveClass('highlight')
   expect(screen.getByText('100,0%')).toBeVisible()
-  await user.selectOptions(screen.getByLabelText('Время в играх'), 'runtime')
-  expect(await screen.findByText('2:00:00')).toBeVisible()
+  expect(screen.queryByLabelText('Время в играх')).toBeNull()
+  expect(await screen.findByText('1:00:00')).toBeVisible()
+  await user.selectOptions(screen.getByLabelText('Категория'), 'games')
+  expect(screen.getByRole('button',{name:'Игра'})).toBeVisible()
   expect(screen.getByText('10 ч')).toBeVisible()
   expect(screen.getByLabelText(/Игра · 00:02/)).toBeVisible()
   await user.click(screen.getByRole('button',{name:'Все устройства'}))
@@ -58,15 +60,15 @@ test('таймлайн открывается первым, связывает �
   expect(await screen.findByText('За этот день нет записей')).toBeVisible()
 })
 
-test('оформление и режим игр применяются к таймлайну', async () => {
+test('режим статистики не меняет таймлайн', async () => {
   const user = setup()
   await user.click(await screen.findByRole('button',{name:'Настройки'}))
   await user.selectOptions(screen.getByLabelText('Тема'),'light')
   await user.selectOptions(screen.getByLabelText('Время в играх'),'runtime')
   await user.click(screen.getByRole('button',{name:'Таймлайн'}))
-  expect(await screen.findByText('2:00:00')).toBeVisible()
+  expect(await screen.findByText('1:00:00')).toBeVisible()
   expect(screen.getByRole('main').parentElement).toHaveAttribute('data-theme','light')
-  expect(screen.getByLabelText('Время в играх')).toHaveValue('runtime')
+  expect(screen.queryByLabelText('Время в играх')).toBeNull()
 })
 
 test('категория и название меняются без изменения длительности', async () => {
@@ -145,4 +147,16 @@ test('центр показывает адрес и одноразовый ко�
   await user.click(await screen.findByText('Получить код'))
   expect(await screen.findByText('123456 123456 123456 123456')).toBeVisible()
   expect(screen.getByText(/192\.0\.2\.10/)).toBeVisible()
+})
+
+test('период списка и сортировка не меняют выбранный день дорожек', async () => {
+  const user = setup()
+  await user.click(await screen.findByRole('button',{name:'Период'}))
+  await user.click(screen.getByRole('button',{name:'Последние 7 дней'}))
+  expect(await screen.findByRole('button',{name:/За период/})).toBeVisible()
+  expect(screen.getByLabelText(/Игра · 00:02/)).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'Категория'}))
+  expect(screen.getByRole('button',{name:'Категория ↑'})).toBeVisible()
+  await user.click(screen.getByRole('button',{name:'Предыдущий день'}))
+  expect(await screen.findByRole('button',{name:/За день/})).toBeVisible()
 })

@@ -23,6 +23,7 @@ from .db import Store
 from .icons import icon_png
 from .statistics.intervals import intervals, sources
 from .statistics.periods import Query
+from .statistics.library import library
 from .statistics.reports import app_report, sessions, summary
 from .statistics.rollups import rebuild_chunk
 from .sync import changes, extensions, service_icons
@@ -118,7 +119,8 @@ class Core:
         self.sync = None if headless else DesktopSync(self.replica)
         self.closed = threading.Event()
         self.owner = threading.get_ident()
-        self.games = GameTracker(self.store, lambda: self.candidates().values())
+        self.games = GameTracker(self.store, confirm=lambda ids:
+            catalog.game_candidates(self.store._conn, observed=ids).values())
         self.zone = None
         self.icon_offset = 0
         backends = (dict(idle_backend=NullIdleBackend(), window_backend=NullActiveWindowBackend())
@@ -221,6 +223,12 @@ class Core:
             validate(isinstance(app, str))
         if method == "sessions":
             cursor = params.pop("cursor", None)
+        if method == "summary" and params.get("view") == "list":
+            params.pop("view")
+            q = query(params, settings(conn))
+            validate(not q.tags and ((q.game_mode == "screen" and not q.category) or
+                (q.game_mode == "runtime" and q.category == "games" and q.preset == "all" and not q.start_ms)))
+            return library(conn, q, now_ms())
         q = query(params, settings(conn))
         now = now_ms()
         if method == "timeline":

@@ -1,11 +1,12 @@
 import { Preferences } from './pages/Settings'
 import { CatalogPage } from './pages/Catalog'
 import { Sync } from './pages/Sync'
+import { Games } from './pages/Games'
 import { Timeline } from './pages/Timeline'
 import { Navigation, type Page } from './components/Navigation'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { type Bridge } from './bridge'
-import { period } from './format'
+import { period, type Period } from './format'
 import { type Catalog, type Query, type Settings, type Status, useRequest, WorkspaceContext } from './workspace'
 import { LoadState } from './components/Metrics'
 import { AppDetails } from './pages/AppDetails'
@@ -32,6 +33,8 @@ export function App({ bridge }: { bridge: Bridge }) {
   const [page, setPage] = useState<Page>('timeline')
   const [detail, setDetail] = useState<string>()
   const [day, setDay] = useState(() => period('today'))
+  const [range, setRange] = useState<Period>()
+  const [gameDevices, setGameDevices] = useState<string[]>([])
   const [chosen,setChosen] = useState<string[]>()
   const [filters, setFilters] = useState(() => ({
     ...period('last14'), devices: [] as string[], category: null as string | null, tags: [] as string[],
@@ -91,21 +94,22 @@ export function App({ bridge }: { bridge: Bridge }) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить настройку')
     }
   }
-  const daily: Query = { ...query, ...day, category:null, tags:[],
+  const daily: Query = { ...query, ...day, gameMode:'screen', category:null, tags:[],
     devices: chosen ?? (status.localDevice ? [status.localDevice] : []) }
-  const isDay = page === 'timeline' && !detail
+  const games: Query = { ...query, ...period('all'), gameMode:'runtime', category:'games', tags:[], devices:gameDevices }
+  const current = page === 'timeline' ? { ...daily, ...range } : page === 'game' ? games : query
   const change = (patch:Partial<Query>) => {
-    if (isDay && patch.devices) setChosen(patch.devices)
+    if (page === 'timeline' && patch.devices) setChosen(patch.devices)
+    else if (page === 'game' && patch.devices) setGameDevices(patch.devices)
     else updateQuery(patch)
   }
   const chooseDevice = (devices: string[]) => {
-    if (page === 'timeline') setChosen(devices)
-    else updateQuery({devices})
-    go(page === 'timeline' ? 'timeline' : 'stats')
+    change({devices})
+    go(page === 'timeline' || page === 'game' ? page : 'stats')
   }
   return <WorkspaceContext.Provider value={{ bridge, revision, refresh, settings, saveSettings, catalog, status, updateQuery:change }}>
     <div className="shell" data-theme={settings.theme} style={accentStyle(settings.accent)}>
-      <Navigation page={page} go={go} choose={chooseDevice} devices={page==='timeline'?daily.devices:query.devices}/>
+      <Navigation page={page} go={go} choose={chooseDevice} devices={current.devices}/>
       <main ref={main} tabIndex={-1} onKeyDown={e => {
         if (detail && e.key === 'Escape' && !e.defaultPrevented) back()
       }}>
@@ -117,12 +121,13 @@ export function App({ bridge }: { bridge: Bridge }) {
           {status.progress != null && status.progress < 1 &&
             <div role="status">Обработка истории <progress max={1} value={status.progress} /></div>}
           <div className="stack" hidden={!!detail}>
-            {page === 'timeline' ? <Timeline query={daily} onOpen={openApp}
-              onDay={date=>setDay(period('custom',date))}/> :
+            {page === 'timeline' ? <Timeline query={daily} range={range} onRange={setRange} onOpen={openApp}
+              onDay={date=>{setRange(undefined); setDay(period('custom',date))}}/> :
+              page === 'game' ? <Games query={games} onOpen={openApp}/> :
               page === 'stats' ? <Statistics query={query} onOpen={openApp}/> :
               page === 'grid' ? <CatalogPage/> : page === 'sync' ? <Sync/> : <Preferences/>}
           </div>
-          {detail && <AppDetails appId={detail} query={page==='timeline'?daily:query} onBack={back} daily={page==='timeline'} />}
+          {detail && <AppDetails appId={detail} query={current} onBack={back} daily={page==='timeline'} game={page==='game'} />}
         </div>
       </main>
     </div>

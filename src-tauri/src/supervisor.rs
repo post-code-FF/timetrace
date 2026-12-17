@@ -25,7 +25,11 @@ pub struct Supervisor {
 
 fn spawn(cmd: &mut Command, channel: &Arc<Mutex<Channel>>) -> io::Result<Child> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let mut stdin = child.stdin.take().unwrap();
+    writer(child.stdin.take().unwrap(), channel);
+    Ok(child)
+}
+
+fn writer(mut stdin: impl Write + Send + 'static, channel: &Arc<Mutex<Channel>>) {
     let (send, receive) = mpsc::sync_channel::<Vec<u8>>(64);
     let mut state = channel.lock().unwrap();
     if !state.closed {
@@ -39,33 +43,34 @@ fn spawn(cmd: &mut Command, channel: &Arc<Mutex<Channel>>) -> io::Result<Child> 
             }
         }
     });
-    Ok(child)
 }
 
-fn listen(child: &mut Child, channel: &Arc<Mutex<Channel>>, emit: &impl Fn(Value)) {
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+pub fn frames(input: impl Read) -> impl Iterator<Item = Value> {
+    let mut input = BufReader::new(input);
     let mut buf = Vec::new();
-    loop {
+    std::iter::from_fn(move || {
         buf.clear();
-        if stdout
+        input
             .by_ref()
             .take(LIMIT as u64 + 1)
             .read_until(b'\n', &mut buf)
-            .is_err()
-            || buf.last() != Some(&b'\n')
-        {
-            break;
+            .ok()?;
+        if buf.last() != Some(&b'\n') {
+            return None;
         }
-        let Ok(value) = serde_json::from_slice::<Value>(&buf) else {
-            break;
-        };
+        serde_json::from_slice(&buf).ok()
+    })
+}
+
+fn listen(input: impl Read, channel: &Arc<Mutex<Channel>>, emit: &impl Fn(Value)) {
+    for value in frames(input) {
         if let Some(id) = value["id"].as_u64() {
             if let Some(tx) = channel.lock().unwrap().pending.remove(&id) {
                 let _ = tx.send(value);
             }
         } else if matches!(
             value["event"].as_str(),
-            Some("changed" | "progress" | "conflict" | "status")
+            Some("changed" | "progress" | "conflict" | "status" | "raise")
         ) && value["revision"].is_u64()
         {
             emit(value);
@@ -74,6 +79,27 @@ fn listen(child: &mut Child, channel: &Arc<Mutex<Channel>>, emit: &impl Fn(Value
 }
 
 impl Supervisor {
+    #[cfg(target_os = "linux")]
+    pub fn attach(
+        emit: impl Fn(Value) + Send + 'static,
+        disconnect: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let channel = Arc::new(Mutex::new(Channel::default()));
+        writer(io::stdout(), &channel);
+        let shared = channel.clone();
+        // This thread is blocked on the parent while the window exists.
+        // Never join it on window close — the parent itself waits for EOF.
+        thread::spawn(move || {
+            listen(io::stdin(), &shared, &emit);
+            shared.lock().unwrap().pending.clear();
+            disconnect();
+        });
+        Self {
+            channel,
+            monitor: Mutex::new(None),
+        }
+    }
+
     pub fn start(mut cmd: Command, emit: impl Fn(Value) + Send + 'static) -> io::Result<Self> {
         let channel = Arc::new(Mutex::new(Channel::default()));
         let mut child = spawn(&mut cmd, &channel)?;
@@ -82,7 +108,7 @@ impl Supervisor {
             let mut failures = 0;
             loop {
                 let started = Instant::now();
-                listen(&mut child, &shared, &emit);
+                listen(child.stdout.take().unwrap(), &shared, &emit);
                 {
                     let mut state = shared.lock().unwrap();
                     state.input = None;
