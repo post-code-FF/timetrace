@@ -362,12 +362,19 @@ def run_service(reader, writer, *, path=None, headless=False):
             writer.write(data+"\n")
             writer.flush()
 
+    qt = None
+    if not headless and sys.platform in ("darwin", "win32"):
+        from PySide6.QtCore import QCoreApplication
+        qt = QCoreApplication.instance() or QCoreApplication(["timetrace-core"])
+
     with Core(path or paths.db_file_path(), headless=headless) as core, ThreadPoolExecutor(2) as pool:
         threading.Thread(target=receive, daemon=True).start()
         icons = None
         last = time.monotonic()
         revision = 0
         while True:
+            if qt is not None:
+                qt.processEvents()
             if time.monotonic()-last >= 1:
                 rebuilding = core.zone
                 core.tick()
