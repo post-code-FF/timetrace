@@ -198,6 +198,134 @@ def _decode(path, size, modified):
         return buf.getvalue()
 
 
+def _bitmap_rgba(hbitmap) -> tuple[int, int, bytes] | None:
+    import ctypes
+    from ctypes import wintypes
+
+    gdi32, user32 = ctypes.windll.gdi32, ctypes.windll.user32
+
+    class BITMAP(ctypes.Structure):
+        _fields_ = [("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long),
+                  ("bmHeight", ctypes.c_long), ("bmWidthBytes", ctypes.c_long),
+                  ("bmPlanes", ctypes.c_ushort), ("bmBitsPixel", ctypes.c_ushort),
+                  ("bmBits", ctypes.c_void_p)]
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long),
+                  ("biHeight", ctypes.c_long), ("biPlanes", wintypes.WORD),
+                  ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                  ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                  ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD),
+                  ("biClrImportant", wintypes.DWORD)]
+
+    bm = BITMAP()
+    gdi32.GetObjectW.argtypes = [wintypes.HGDIOBJ, ctypes.c_int, ctypes.c_void_p]
+    if not gdi32.GetObjectW(hbitmap, ctypes.sizeof(bm), ctypes.byref(bm)):
+        return None
+    width, height = bm.bmWidth, bm.bmHeight
+    if width <= 0 or height <= 0 or width * height > 4096 * 4096:
+        return None
+    header = BITMAPINFOHEADER()
+    header.biSize = ctypes.sizeof(header)
+    header.biWidth = width
+    header.biHeight = -height
+    header.biPlanes = 1
+    header.biBitCount = 32
+    buffer = ctypes.create_string_buffer(width * height * 4)
+    user32.GetDC.restype = wintypes.HDC
+    hdc = user32.GetDC(None)
+    try:
+        gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                                    ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+        lines = gdi32.GetDIBits(hdc, hbitmap, 0, height, buffer, ctypes.byref(header), 0)
+    finally:
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC(None, hdc)
+    if lines != height:
+        return None
+    return width, height, buffer.raw
+
+
+def _hicon_png(hicon, size: int) -> bytes:
+    import ctypes
+    from ctypes import wintypes
+    from io import BytesIO
+    from PIL import Image
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+
+    class ICONINFO(ctypes.Structure):
+        _fields_ = [("fIcon", wintypes.BOOL), ("xHotspot", wintypes.DWORD),
+                  ("yHotspot", wintypes.DWORD), ("hbmMask", wintypes.HBITMAP),
+                  ("hbmColor", wintypes.HBITMAP)]
+
+    info = ICONINFO()
+    user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(ICONINFO)]
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    if not user32.GetIconInfo(hicon, ctypes.byref(info)):
+        return b""
+    try:
+        if not info.hbmColor:
+            return b""
+        color = _bitmap_rgba(info.hbmColor)
+        if color is None:
+            return b""
+        width, height, raw = color
+        image = Image.frombuffer("RGBA", (width, height), raw, "raw", "BGRA", 0, 1)
+        if image.getchannel("A").getextrema() == (0, 0) and info.hbmMask:
+            mask = _bitmap_rgba(info.hbmMask)
+            if mask and mask[0] == width and mask[1] == height:
+                alpha = Image.frombuffer("RGBA", (width, height), mask[2], "raw", "BGRA", 0, 1)
+                image.putalpha(alpha.getchannel("R").point(lambda v: 255 - v))
+        image.thumbnail((size, size), Image.Resampling.LANCZOS)
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        return buffer.getvalue()
+    finally:
+        gdi32.DeleteObject(info.hbmColor)
+        gdi32.DeleteObject(info.hbmMask)
+
+
+def _windows_icon_png(path: str, size: int) -> bytes:
+    import ctypes
+    from ctypes import wintypes
+
+    user32, shell32 = ctypes.windll.user32, ctypes.windll.shell32
+    hicon = wintypes.HICON()
+    user32.PrivateExtractIconsW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                            ctypes.POINTER(wintypes.HICON), ctypes.POINTER(wintypes.UINT),
+                                            wintypes.UINT, wintypes.UINT]
+    user32.PrivateExtractIconsW.restype = wintypes.UINT
+    extracted = user32.PrivateExtractIconsW(path, 0, size, size, ctypes.byref(hicon), None, 1, 0)
+    if extracted in (0, 0xFFFFFFFF) or not hicon.value:
+        class SHFILEINFOW(ctypes.Structure):
+            _fields_ = [("hIcon", wintypes.HICON), ("iIcon", ctypes.c_int),
+                      ("dwAttributes", wintypes.DWORD),
+                      ("szDisplayName", wintypes.WCHAR * 260), ("szTypeName", wintypes.WCHAR * 80)]
+
+        info = SHFILEINFOW()
+        shell32.SHGetFileInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                                           wintypes.UINT, wintypes.UINT]
+        shell32.SHGetFileInfoW.restype = ctypes.c_size_t
+        if not shell32.SHGetFileInfoW(path, 0, ctypes.byref(info), ctypes.sizeof(info), 0x100):
+            return b""
+        if not info.hIcon:
+            return b""
+        hicon = wintypes.HICON(info.hIcon)
+    if not hicon.value:
+        return b""
+    try:
+        return _hicon_png(hicon, size)
+    finally:
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon(hicon)
+
+
+@lru_cache(maxsize=256)
+def _windows_icon_cached(path: str, size: int, modified: int) -> bytes:
+    return _windows_icon_png(path, size)
+
+
 def icon_png(resource_class: str, size: int = 128) -> bytes:
     """Resolve local desktop metadata only. Never take a path from the UI."""
     from PIL import Image
@@ -205,6 +333,14 @@ def icon_png(resource_class: str, size: int = 128) -> bytes:
 
     if type(size) is not int or not 1 <= size <= 128 or not resource_class:
         return b""
+    if sys.platform == "win32":
+        path = Path(resource_class)
+        if path.is_absolute() and path.suffix.lower() in (".exe", ".dll", ".ico"):
+            try:
+                modified = path.stat().st_mtime_ns
+            except OSError:
+                return b""
+            return _windows_icon_cached(str(path), size, modified)
     entry = find_entry(resource_class)
     key = (entry.values.get("Icon") if entry else None) or steam_icon_name(resource_class)
     for path in _icon_paths(resource_class, key):
