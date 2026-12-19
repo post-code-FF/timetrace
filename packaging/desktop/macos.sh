@@ -7,19 +7,10 @@ python -m PyInstaller --clean --noconfirm --onefile --console --name timetrace-c
   --hidden-import timetrace.backends.macos --hidden-import AppKit --hidden-import Quartz \
   packaging/desktop/core_entry.py
 app=build/native/image/TimeTrace.app
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" build/native/TimeTrace.iconset
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m755 src-tauri/target/release/timetrace "$app/Contents/MacOS/TimeTrace"
 install -m755 dist/timetrace-core "$app/Contents/MacOS/timetrace-core"
-for n in 16 32 128 256 512; do
-  for scale in 1 2; do
-    size=$((n * scale))
-    suffix=""
-    if [ "$scale" = 2 ]; then suffix="@2x"; fi
-    sips -z "$size" "$size" src/timetrace/assets/macos-icon.png \
-      --out "build/native/TimeTrace.iconset/icon_${n}x${n}${suffix}.png" >/dev/null
-  done
-done
-iconutil -c icns build/native/TimeTrace.iconset -o "$app/Contents/Resources/TimeTrace.icns"
+install -m644 packaging/desktop/TimeTrace.icns "$app/Contents/Resources/TimeTrace.icns"
 python - "$app" <<'PY'
 import plistlib, sys
 from timetrace import __version__
@@ -38,10 +29,4 @@ codesign --force --sign - "$app/Contents/MacOS/timetrace-core"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/TimeTrace" --check-webview
-ln -s /Applications build/native/image/Applications
-version=$(python -c "from timetrace import __version__; print(__version__)")
-dmg=dist/TimeTrace-$version-macOS-arm64.dmg
-hdiutil create -format UDZO -volname "TimeTrace $version" -srcfolder build/native/image "$dmg"
-hdiutil verify "$dmg"
-cd dist
-shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256"
+python packaging/desktop/build_dmg.py "$app" dist
