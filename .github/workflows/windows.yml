@@ -2,6 +2,12 @@ name: Desktop release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop platform
+        type: choice
+        options: [both, windows-latest, macos-15]
+        default: both
 
 permissions:
   contents: read
@@ -14,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        os: ${{ fromJSON(inputs.platform == 'both' && '["windows-latest","macos-15"]' || format('["{0}"]', inputs.platform)) }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_PROFILE_RELEASE_DEBUG: '0'

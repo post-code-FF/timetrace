@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -36,7 +37,9 @@ def test_upgrade_twice(legacy):
     assert snapshot_legacy(legacy) == before
     backup, = legacy.parent.glob("*.bak")
     assert snapshot_legacy(backup) == before
-    assert backup.stat().st_mode & 0o077 == 0
+    # Windows exposes the read-only attribute here, not the file ACL.
+    if os.name == "posix":
+        assert backup.stat().st_mode & 0o077 == 0
     assert SyncStore(legacy).cursors() == {"b" * 32: {"a": 8}}
     assert count_rows(legacy, "dirty_ranges") == 2
 
