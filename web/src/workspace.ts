@@ -6,6 +6,7 @@ export type Device = { id: string; name: string; os: string }
 export type Category = { system?: boolean; id: string; name: string; color: string; icon: string }
 export type Application = { devices?: string[]; device?: string; sources?: string[]; review?: boolean; id: string; label: string; sourceId: string; category: string; tags: string[] }
 export type Catalog = {
+  iconRevision?: string
   categories: Category[]
   apps: Application[]
   devices: Device[]

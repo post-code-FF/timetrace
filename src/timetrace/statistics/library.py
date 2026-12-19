@@ -18,7 +18,7 @@ def _screen(conn, meta, now):
     remote = conn.execute(
         "SELECT h.device,h.kind,h.label,h.start_ts,h.end_ts,s.source_id FROM sync_history h "
         "LEFT JOIN interval_sources s USING(device,kind,id) WHERE h.start_ts<? ORDER BY h.start_ts", (now,))
-    live = sorted(((d, k, label, a, b, None) for d, k, _, a, b, label in _remote_live(conn)),
+    live = sorted(((d, k, label, a, b, sid) for d, k, _, a, b, label, sid in _remote_live(conn)),
                   key=itemgetter(3))
     for device, kind, label, start, end, sid in merge(local_apps, presence, remote, live, key=itemgetter(3)):
         if kind == "p":

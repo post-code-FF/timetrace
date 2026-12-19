@@ -78,6 +78,9 @@ def project(conn, meta):
     possible = defaultdict(list)
     me = owner(conn)
     aliases = installed_games()
+    # Older peers send run intervals without the optional gameInfo stream.
+    remote_games = set(conn.execute(
+        "SELECT DISTINCT device,source_id FROM game_runs WHERE device<>?", (me,)))
     # Older hubs keyed remote apps by their public label. Only use this fallback
     # when it identifies a single source and there is no explicit source edit.
     legacy = defaultdict(list)
@@ -89,7 +92,8 @@ def project(conn, meta):
     for sid, row in meta.items():
         resource = row["resource"] or ""
         if row["category"] == "uncategorized":
-            row["category"] = "games" if row["device"] == me and is_game(resource) else classify(resource)
+            game = (row["device"], sid) in remote_games or (row["device"] == me and is_game(resource))
+            row["category"] = "games" if game else classify(resource or row["label"])
         row.update({k: v for k, v in fields[sid].items() if k in ("category", "label", "tags", "review")})
         if (sid not in members and sid not in separated and (row["device"] == me or fields[sid].get("verified"))
                 and re.fullmatch(r"steam_app_[0-9]+", resource)):
@@ -116,7 +120,8 @@ def project(conn, meta):
 
 
 def catalog(conn):
-    meta = project(conn, raw_sources(conn))
+    from .statistics.intervals import sources
+    meta = sources(conn)
     rows = {}
     for sid, item in meta.items():
         row = rows.setdefault(item["id"], {k: v for k, v in item.items() if k != "resource"})
@@ -172,8 +177,11 @@ def refine(conn, device, seq, source_id, label):
                        "WHERE device=? AND kind='a' AND id=?", (device, seq)).fetchone()
     if not row:
         raise ValueError("Нет исходной записи")
-    conn.execute("INSERT OR IGNORE INTO app_sources(source_id,device,label) VALUES(?,?,?)",
-                 (source_id, device, label))
+    # The source ID is stable even when a launcher starts reporting a better name.
+    # Explicit names and categories live in assignments and still take precedence.
+    conn.execute("""INSERT INTO app_sources(source_id,device,label) VALUES(?,?,?)
+        ON CONFLICT(source_id) DO UPDATE SET label=excluded.label,version=version+1
+        WHERE device=excluded.device AND label<>excluded.label""", (source_id, device, label))
     if conn.execute("SELECT device FROM app_sources WHERE source_id=?", (source_id,)).fetchone()[0] != device:
         raise ValueError("Неверное устройство")
     if not conn.execute("INSERT OR IGNORE INTO interval_sources(device,kind,id,source_id) "

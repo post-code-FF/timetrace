@@ -37,7 +37,9 @@ if sys.platform == "win32":
 elif sys.platform == "darwin":
     _STEAM_ROOTS.append(_HOME / "Library/Application Support/Steam")
 
-_DESKTOP_DIRS = application_dirs() + [
+# Linux launcher discovery can block on a Desktop-folder permission prompt
+# during macOS hub startup. AppKit resolves native bundles independently.
+_DESKTOP_DIRS = [] if sys.platform == "darwin" else application_dirs() + [
     _HOME / "Desktop",
     _HOME / "Рабочий стол",
 ]

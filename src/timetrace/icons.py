@@ -326,6 +326,38 @@ def _windows_icon_cached(path: str, size: int, modified: int) -> bytes:
     return _windows_icon_png(path, size)
 
 
+@lru_cache(maxsize=128)
+def _macos_icon_cached(path: str, size: int, modified: int) -> bytes:
+    from AppKit import (NSBitmapImageFileTypePNG, NSBitmapImageRep, NSDeviceRGBColorSpace,
+                        NSGraphicsContext, NSWorkspace)
+
+    icon = NSWorkspace.sharedWorkspace().iconForFile_(path)
+    bitmap = NSBitmapImageRep.alloc().initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel_(
+        None, size, size, 8, 4, True, False, NSDeviceRGBColorSpace, 0, 0)
+    NSGraphicsContext.saveGraphicsState()
+    try:
+        NSGraphicsContext.setCurrentContext_(NSGraphicsContext.graphicsContextWithBitmapImageRep_(bitmap))
+        icon.drawInRect_(((0, 0), (size, size)))
+    finally:
+        NSGraphicsContext.restoreGraphicsState()
+    return bytes(bitmap.representationUsingType_properties_(NSBitmapImageFileTypePNG, {}))
+
+
+def _macos_png(identifier: str, size: int) -> bytes:
+    import objc
+
+    # The catalog and the sync collector run on worker threads without a Cocoa pool.
+    with objc.autorelease_pool():
+        path = macos_bundle_path(identifier)
+        if identifier == "org.timetrace.app" and os.getenv("TIMETRACE_SHELL"):
+            bundle = Path(os.environ["TIMETRACE_SHELL"]).parent.parent.parent
+            if bundle.suffix == ".app" and bundle.is_dir():
+                path = str(bundle)
+        if not path or not path.lower().endswith(".app"):
+            return b""
+        return _macos_icon_cached(path, size, Path(path).stat().st_mtime_ns)
+
+
 def icon_png(resource_class: str, size: int = 128) -> bytes:
     """Resolve local desktop metadata only. Never take a path from the UI."""
     from PIL import Image
@@ -333,6 +365,13 @@ def icon_png(resource_class: str, size: int = 128) -> bytes:
 
     if type(size) is not int or not 1 <= size <= 128 or not resource_class:
         return b""
+    if sys.platform == "darwin" and resource_class.startswith("macos:"):
+        try:
+            return _macos_png(resource_class.removeprefix("macos:"), size)
+        except Exception:
+            # PyObjC translates native drawing failures to Python exceptions.
+            # A bad application bundle must not interrupt sync for the whole batch.
+            return b""
     if sys.platform == "win32":
         path = Path(resource_class)
         if path.is_absolute() and path.suffix.lower() in (".exe", ".dll", ".ico"):

@@ -4,12 +4,13 @@ import json
 import secrets
 from hashlib import sha256
 
-from timetrace.catalog import identify, refine
+from timetrace.app_names import is_game
+from timetrace.catalog import CATEGORIES, classify, identify, refine
 from timetrace.statistics.intervals import owner
 from .changes import apply_operation
 from .storage import SyncStore, valid_number, valid_id, validate_rows
 
-FEATURES = ("runs", "coverage", "sources", "gameInfo", "changes", "icons128", "archive")
+FEATURES = ("runs", "coverage", "sources", "gameInfo", "appInfo", "changes", "icons128", "archive")
 TABLE = {"runs":"game_runs", "coverage":"game_coverage"}
 
 
@@ -56,6 +57,38 @@ def transfer(conn, preview_id):
     return dict(devices=devices)
 
 
+def _refresh_public_apps(conn, relay):
+    """Track automatic names/categories independently of the interval cursors."""
+    from timetrace.statistics.intervals import raw_sources
+
+    me = owner(conn)
+    devices = {me}
+    if relay:
+        devices.update(d for d, in conn.execute("SELECT id FROM sync_devices WHERE token_hash IS NOT NULL"))
+    conn.execute("""CREATE TABLE IF NOT EXISTS sync_public_apps(
+        revision INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, source_id TEXT,
+        label TEXT, category TEXT, UNIQUE(device,source_id))""")
+    previous = {(d, sid): (label, category) for d, sid, label, category in conn.execute(
+        "SELECT device,source_id,label,category FROM sync_public_apps")}
+    games = set(conn.execute("SELECT DISTINCT device,source_id FROM game_runs"))
+    updates = []
+    for sid, item in raw_sources(conn).items():
+        device, resource = item["device"], item["resource"]
+        # Unmapped legacy history only has a public label, not a stable ID.
+        if device not in devices or (device != me and resource is not None):
+            continue
+        label = item["label"][:512]
+        category = item["category"]
+        if category == "uncategorized":
+            game = (device, sid) in games or (device == me and resource and is_game(resource))
+            category = "games" if game else classify(resource or label)
+        if previous.get((device, sid)) != (label, category):
+            updates.append((device, sid, label, category))
+    if updates:
+        conn.executemany("""INSERT OR REPLACE INTO sync_public_apps(device,source_id,label,category)
+            VALUES(?,?,?,?)""", updates)
+
+
 def _stream(conn, hub, device, kind, after, local, relay):
     if kind == "sources":
         if local:
@@ -68,6 +101,11 @@ def _stream(conn, hub, device, kind, after, local, relay):
                     "USING(source_id,device) WHERE i.device=? AND i.kind='a' AND i.id>? ORDER BY i.id LIMIT 256",
                     (device,after)):
                 yield seq, [seq,sid,label]
+    elif kind == "appInfo":
+        for rev, sid, label, category in conn.execute(
+                "SELECT revision,source_id,label,category FROM sync_public_apps "
+                "WHERE device=? AND revision>? ORDER BY revision LIMIT 256", (device, after)):
+            yield rev, [sid, label, category]
     elif kind == "gameInfo":
         # Runs can exist without focus. Send public labels, never local paths.
         from timetrace.statistics.intervals import raw_sources
@@ -99,6 +137,16 @@ def _stream(conn, hub, device, kind, after, local, relay):
 
 def outgoing(conn, hub, known, features, *, relay=False):
     me = owner(conn)
+    if "appInfo" in features:
+        # Finish the cache write before yielding any packet to the network.
+        conn.execute("SAVEPOINT public_apps")
+        try:
+            _refresh_public_apps(conn, relay)
+        except Exception:
+            conn.execute("ROLLBACK TO public_apps")
+            raise
+        finally:
+            conn.execute("RELEASE public_apps")
     archive = _archive(conn,hub)
     devices = {me} | archive
     if relay:
@@ -202,15 +250,22 @@ def accept(conn, hub, packet, expected=None):
                                     (device,seq)).fetchone():
                     raise ValueError("Нет записи истории")
                 refine(conn,device,seq,sid,label)
-            elif kind == "gameInfo":
-                sid, label = row
+            elif kind in ("gameInfo", "appInfo"):
+                if kind == "gameInfo":
+                    sid, label = row
+                    category = "games"
+                else:
+                    sid, label, category = row
+                    if not isinstance(category, str) or category not in CATEGORIES:
+                        raise ValueError("Недопустимая категория")
                 if not (isinstance(sid, str) and len(sid) == 64 and
                         isinstance(label, str) and 0 < len(label) <= 512):
-                    raise ValueError("Недопустимая игра")
+                    raise ValueError("Недопустимое приложение")
                 conn.execute("""INSERT INTO app_sources(source_id,device,label,auto_category)
-                    VALUES(?,?,?,'games') ON CONFLICT(source_id) DO UPDATE SET
-                    label=excluded.label,auto_category='games' WHERE device=excluded.device""",
-                    (sid, device, label))
+                    VALUES(?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET
+                    label=excluded.label,auto_category=excluded.auto_category
+                    WHERE device=excluded.device""",
+                    (sid, device, label, category))
             elif kind in TABLE:
                 seq,sid,a,b,checkpoint,version = row
                 if not (all(map(valid_number,(seq,a,checkpoint,version))) and a<=checkpoint
@@ -241,22 +296,32 @@ def accept(conn, hub, packet, expected=None):
 def send_streams(store, frames, hub, features, known, *, relay=False, upload=True, skip=None):
     if not isinstance(known, dict):
         raise ValueError("Неверные курсоры")
+    more = False
     if upload:
         with store._connect() as conn:
             for packet in outgoing(conn, hub, known, features, relay=relay):
                 if packet["owner"] != skip:
                     frames.send({"type":"extension", **packet})
+                    more |= _full_batch(packet)
     frames.send({"type":"complete"})
+    return more
+
+
+def _full_batch(packet):
+    limit = 4 if packet["stream"] == "icons128" else 256
+    return len(packet["rows"]) >= limit
 
 
 def receive_streams(store, frames, hub, features, expected=None):
+    more = False
     for _ in range(1024):
         packet = frames.receive()
         if packet.get("type") == "complete":
-            return
+            return more
         kind = packet.get("stream")
         if packet.get("type") != "extension" or kind not in features:
             raise ValueError("Недопустимый поток")
         with store._connect() as conn:
             accept(conn, hub, packet, expected)
+        more |= _full_batch(packet)
     raise ValueError("Слишком много пакетов")

@@ -100,8 +100,27 @@ class SyncStore:
         migrate(self.path)
         with self._connect() as conn:
             device_id = conn.execute("SELECT value FROM sync_settings WHERE key='id'").fetchone()[0]
+            self._repair_remote_labels(conn)
         self.local = Device(device_id, (name or socket.gethostname() or "TimeTrace")[:128],
                             (os_name or platform_name())[:128])
+
+    @staticmethod
+    def _repair_remote_labels(conn):
+        # Older builds kept the first label forever. Only replace that stale
+        # default, never a richer name received separately or a user assignment.
+        if conn.execute("SELECT 1 FROM sync_settings WHERE key='repairedSourceLabels'").fetchone():
+            return
+        bounds = conn.execute("""SELECT device,source_id,min(id),max(id)
+            FROM interval_sources WHERE kind='a' GROUP BY device,source_id
+            HAVING min(id)<>max(id)""").fetchall()
+        for device, sid, first, last in bounds:
+            labels = dict(conn.execute("""SELECT id,label FROM sync_history
+                WHERE device=? AND kind='a' AND id IN (?,?)""", (device, first, last)))
+            if len(labels) == 2 and labels[first] != labels[last]:
+                conn.execute("""UPDATE app_sources SET label=?,version=version+1
+                    WHERE device=? AND source_id=? AND resource IS NULL AND label=?""",
+                    (labels[last], device, sid, labels[first]))
+        conn.execute("INSERT OR IGNORE INTO sync_settings VALUES('repairedSourceLabels', '1')")
 
     @contextmanager
     def _connect(self):

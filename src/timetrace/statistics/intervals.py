@@ -56,7 +56,12 @@ def raw_sources(conn):
 
 def sources(conn):
     from timetrace.catalog import project
-    return project(conn, raw_sources(conn))
+    meta = raw_sources(conn)
+    for device, kind, _, _, _, label, sid in _remote_live(conn):
+        if kind == "a" and sid not in meta:
+            meta[sid] = dict(id=sid, sourceId=sid, device=device, label=label,
+                             category="uncategorized", tags=[], resource=label)
+    return project(conn, meta)
 
 
 def _remote_live(conn):
@@ -64,7 +69,14 @@ def _remote_live(conn):
         for kind, (seq, a, b, label) in json.loads(raw).items():
             if not conn.execute("SELECT 1 FROM sync_history WHERE device=? AND kind=? AND id=?",
                                 (device, kind, seq)).fetchone():
-                yield device, kind, seq, a, min(b, observed), label
+                # Open intervals only carry a public name until the owner closes them.
+                # Reuse the mapped ID only for an unambiguous match on this device.
+                sid = None
+                if kind == "a":
+                    matches = conn.execute("SELECT source_id FROM app_sources WHERE device=? "
+                                           "AND label=? AND resource IS NULL LIMIT 2", (device, label)).fetchall()
+                    sid = matches[0][0] if len(matches) == 1 else identify(device, label)
+                yield device, kind, seq, a, min(b, observed), label, sid
 
 
 def intervals(conn, meta, start, end, *, live=True, include_presence=True, only_live=False):
@@ -100,7 +112,7 @@ def intervals(conn, meta, start, end, *, live=True, include_presence=True, only_
         "SELECT h.device,h.kind,h.id,h.start_ts,h.end_ts,h.label,s.source_id FROM sync_history h "
         "LEFT JOIN interval_sources s USING(device,kind,id) WHERE h.start_ts<? AND h.end_ts>?",
         (end, start))
-    pending = ((*r, None) for r in _remote_live(conn)) if live else ()
+    pending = _remote_live(conn) if live else ()
     for device, kind, seq, a, b, label, source in chain(remote, pending):
         if min(b, end) <= max(a, start) or (kind == "p" and not include_presence):
             continue

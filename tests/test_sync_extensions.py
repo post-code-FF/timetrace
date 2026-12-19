@@ -251,3 +251,129 @@ def test_three_desktops_bulk_edit_round_trip(tmp_path, monkeypatch):
                 apps = request(core, "catalog")["apps"]
                 assert {r["id"]:r["category"] for r in apps} == dict.fromkeys(ids, category)
                 assert not request(core, "conflicts")
+
+
+def test_remote_name_upgrade_preserves_time_and_manual_edits(tmp_path):
+    from timetrace.statistics.reports import Query, summary
+
+    path = tmp_path/"hub.db"
+    store = SyncStore(path)
+    remote = "d"*32
+    sid = identify(remote, "tlou-i.exe")
+    title = "The Last Of Us Part I"
+    store.apply_batch(remote, "a", [[1, 0, 100, "tlou-i"], [2, 150, 200, title]])
+    with store._connect() as db:
+        db.execute("DELETE FROM sync_settings WHERE key='repairedSourceLabels'")
+        # Reproduce a previously synced library where only the first label stuck.
+        db.execute("INSERT INTO app_sources(source_id,device,label) VALUES(?,?,'tlou-i')", (sid, remote))
+        db.executemany("INSERT INTO interval_sources(device,kind,id,source_id) VALUES(?,'a',?,?)",
+                       [(remote, seq, sid) for seq in (1, 2)])
+        for table in ("game_runs", "game_coverage"):
+            db.execute(f"INSERT INTO {table} VALUES(?,1,?,0,250,250,1)", (remote, sid))
+
+    with SyncStore(path)._connect() as db:
+        def report(mode):
+            row, = summary(db, Query(0, 250, "UTC", game_mode=mode), 250)["apps"]
+            return row["label"], row["category"], row["appsMs"]
+        assert report("screen") == (title, "games", 150)
+        assert report("runtime") == (title, "games", 250)
+        local_edit(db, "hub", dict(entity=sid, field="label", value="My Game"))
+        for seq in (3, 4):
+            db.execute("INSERT INTO sync_history VALUES(?,'a',?,200,240,'Updated')", (remote, seq))
+            packet = dict(owner=remote, stream="sources", cursor=seq, rows=[[seq, sid, "Updated"]])
+            accept(db, "hub", packet)
+            accept(db, "hub", packet)
+        assert db.execute("SELECT label FROM app_sources").fetchone() == ("Updated",)
+        assert report("screen") == ("My Game", "games", 190)
+
+
+def test_automatic_rename_and_icon_relay_without_new_interval(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+    from hashlib import sha256
+    from timetrace.sync import network
+    from timetrace.sync.service_icons import remote_png
+    from timetrace.statistics.library import library
+    from timetrace.statistics.reports import Query
+
+    source, host, viewer = [SyncStore(tmp_path/name) for name in ("source", "hub", "viewer")]
+    resource = "game.exe"
+    sid = identify(source.local.id, resource)
+    title = "Game"
+    monkeypatch.setattr(SyncStore, "app_label", staticmethod(lambda key: title))
+    with source._connect() as db:
+        db.execute("INSERT INTO app_intervals VALUES (1,?,'PRIVATE',100,200)", (resource,))
+        db.execute("INSERT INTO game_runs VALUES(?,1,?,100,500,500,1)", (source.local.id, sid))
+        local_edit(db, source.local.id, dict(entity=sid, field="tags", value=["coop"]))
+
+    with ExitStack() as stack:
+        hub = stack.enter_context(closing(network.Hub(host, 0, host="127.0.0.1")))
+        monkeypatch.setattr(network, "PORT", hub.port)
+
+        def connect(store):
+            client = stack.enter_context(closing(network.DesktopSync(store)))
+            client._pair(hub.invite(), "127.0.0.1")
+            return lambda: client._sync(json.loads(store.setting("link")))
+
+        upload, download = connect(source), connect(viewer)
+        upload()
+        download()
+        title = "The Last Of Us Part I"
+        pixels = bytes([15, 10, 5, 255]) * 128**2
+        with source._connect() as db:
+            db.execute("INSERT INTO icons128(device,source_id,hash,pixels) VALUES(?,?,?,?)",
+                       (source.local.id, sid, sha256(pixels).hexdigest(), pixels))
+        upload()
+        download()
+        download()
+        for peer in (host, viewer):
+            with peer._connect() as db:
+                row, = catalog(db)["apps"]
+                assert (row["label"], row["category"], row["tags"]) == (title, "games", ["coop"])
+                assert remote_png(db, source.local.id, sid, title).startswith(b"\x89PNG")
+                for mode, duration in (("screen", 100), ("runtime", 400)):
+                    result = library(db, Query(0, 600, "UTC", game_mode=mode), 600)
+                    assert result["appsMs"] == duration
+                assert db.execute("SELECT count(*) FROM sync_history").fetchone() == (1,)
+
+
+def test_remote_live_interval_uses_existing_source_and_closes_once(tmp_path):
+    from timetrace.statistics.library import library
+    from timetrace.statistics.reports import Query, summary
+
+    store = SyncStore(tmp_path/"live.db")
+    remote = "e"*32
+    sid = identify(remote, "game.exe")
+    store.save_device(dict(id=remote, name="PC", os="Linux", observed=200,
+                           live={"a": [2, 100, 200, "Game"]}))
+    store.apply_batch(remote, "a", [[1, 0, 80, "Game"]])
+    with store._connect() as db:
+        accept(db, "hub", dict(owner=remote, stream="sources", cursor=1, rows=[[1, sid, "Game"]]))
+        local_edit(db, "hub", dict(entity=sid, field="label", value="Custom"))
+    for closed, expected in ((False, 180), (True, 210)):
+        if closed:
+            store.apply_batch(remote, "a", [[2, 100, 230, "Game"]])
+        with store._connect() as db:
+            if closed:
+                accept(db, "hub", dict(owner=remote, stream="sources", cursor=2, rows=[[2, sid, "Game"]]))
+            for view in (library, summary):
+                row, = view(db, Query(0, 300, "UTC"), 300)["apps"]
+                assert (row["sourceId"], row["label"], row["appsMs"]) == (sid, "Custom", expected)
+
+
+def test_desktop_sync_drains_multiple_icon_batches(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from timetrace.sync import network
+
+    store = SyncStore(tmp_path/"source.db")
+    host = SyncStore(tmp_path/"host.db")
+    with store._connect() as db:
+        for i in range(9):
+            pixels = bytes([i, 20, 40, 255]) * 128**2
+            db.execute("INSERT INTO icons128(device,source_id,hash,pixels) VALUES(?,?,?,?)",
+                       (store.local.id, identify(store.local.id, str(i)), sha256(pixels).hexdigest(), pixels))
+    with closing(network.Hub(host, 0, host="127.0.0.1")) as hub, closing(network.DesktopSync(store)) as client:
+        monkeypatch.setattr(network, "PORT", hub.port)
+        client._pair(hub.invite(), "127.0.0.1")
+        client._sync(json.loads(store.setting("link")))
+    with host._connect() as db:
+        assert db.execute("SELECT count(*) FROM icons128 WHERE device=?", (store.local.id,)).fetchone() == (9,)

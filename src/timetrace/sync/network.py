@@ -577,12 +577,13 @@ class DesktopSync:
             kind = part.get("type")
             if kind == "end":
                 features = extensions.negotiate(extensions.FEATURES, reply.get("features"))
+                more = False
                 if features:
-                    extensions.send_streams(self.store, frames, digest, features,
-                                            reply.get("extensions", {}), upload=upload)
-                    extensions.receive_streams(self.store, frames, digest, features)
+                    more = extensions.send_streams(self.store, frames, digest, features,
+                                                   reply.get("extensions", {}), upload=upload)
+                    more |= extensions.receive_streams(self.store, frames, digest, features)
                 limit = BATCH_SIZE * BATCHES_PER_STREAM
-                return any(count >= limit for count in (*outgoing.values(), *incoming.values()))
+                return more or any(count >= limit for count in (*outgoing.values(), *incoming.values()))
             if kind == "device":
                 status = part.get("device")
                 self.store.save_device(status, hub=digest)

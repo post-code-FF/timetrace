@@ -152,3 +152,68 @@ def test_build_app_starts_tracking_and_rejects_duplicate(qapp):
         assert window.isVisible()
     finally:
         quit_app()
+
+
+def test_native_icons_from_catalog_workers(tmp_path):
+    import base64
+    from concurrent.futures import ThreadPoolExecutor
+    from io import BytesIO
+
+    from PIL import Image
+    from timetrace.icons import icon_png
+    from timetrace.service import Core
+    from timetrace.statistics.intervals import identify
+
+    resources = ["macos:com.apple.finder", "macos:com.apple.TextEdit"]
+    with Core(tmp_path/"data.db", headless=True) as core, ThreadPoolExecutor(2) as pool:
+        for i, resource in enumerate(resources):
+            core.store.open_app_interval(resource, None, i*10)
+            core.store.close_open_app_interval(i*10+10)
+
+        def load(resource):
+            sid = identify(core.store.device, resource)
+            reply = core.dispatch(dict(v=1, id=1, method="catalog", params={"icon": sid}))
+            url = reply["result"]["dataUrl"]
+            assert url and url.startswith("data:image/png;base64,")
+            png = base64.b64decode(url.split(",")[1])
+            with Image.open(BytesIO(png)) as image:
+                assert image.size == (128, 128) and image.getbbox()
+            return png
+
+        first, second = pool.map(load, resources)
+        assert first != second
+        pool.submit(core.collect_icons).result()
+        assert len(core.replica.icons(core.store.device)) == 2
+    assert not icon_png("macos:invalid.nonexistent.app")
+    assert not icon_png("macos:/etc/passwd")
+    assert not icon_png(resources[0], 129)
+
+
+def test_service_processes_cocoa_notifications(tmp_path, monkeypatch):
+    import io
+    import threading
+    from Foundation import NSOperationQueue
+    from timetrace import service
+
+    delivered = threading.Event()
+
+    class Reader:
+        def readline(self, limit):
+            NSOperationQueue.mainQueue().addOperationWithBlock_(delivered.set)
+            delivered.wait(timeout=1)
+            return ""
+
+    monkeypatch.setattr(service, "desktop_backends", lambda: dict(
+        idle_backend=service.NullIdleBackend(), window_backend=service.NullActiveWindowBackend()))
+    assert service.run_service(Reader(), io.StringIO(), path=tmp_path/"events.db") == 0
+    assert delivered.is_set()
+
+
+def test_macos_catalog_does_not_scan_desktop_for_linux_launchers(monkeypatch):
+    from timetrace import app_names
+
+    scanned = []
+    monkeypatch.setattr(app_names, "entries", lambda paths: scanned.extend(paths) or [])
+    resolver = app_names.AppNameResolver(steam_roots=[])
+    assert resolver.display_name("macos:com.apple.finder")
+    assert not scanned

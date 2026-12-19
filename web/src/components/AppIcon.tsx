@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useWorkspace } from '../workspace'
 
 export function AppIcon({ sourceId, label }: { sourceId: string; label: string }) {
-  const { bridge } = useWorkspace()
+  const { bridge, catalog } = useWorkspace()
   const icon = useRef<HTMLSpanElement>(null)
   const [image, setImage] = useState<{ id: string; url: string }>()
   useEffect(() => {
@@ -23,7 +23,7 @@ export function AppIcon({ sourceId, label }: { sourceId: string; label: string }
       observer.observe(icon.current!)
     } else load()
     return () => { active = false; observer?.disconnect() }
-  }, [bridge, sourceId])
+  }, [bridge, sourceId, catalog.iconRevision])
 
   return <span ref={icon} aria-hidden="true" className="app-icon">
     {image?.id === sourceId ? <img src={image.url} alt="" onError={() => setImage(undefined)} />
