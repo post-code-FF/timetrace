@@ -168,8 +168,18 @@ export function CatalogPage() {
   const [app, edit] = useState<string>()
   const [category, select] = useState<string>()
   const [search, find] = useState('')
+  const [device, filter] = useState('')
+  const [checked, check] = useState<string[]>([])
+  const [bulk, choose] = useState('')
+  const [notice, notify] = useState('')
+  const action = useAction()
+  const devices = (a: Application) => a.devices ?? (a.device ? [a.device] : [])
+  const toggle = (id: string) => {
+    notify('')
+    check(checked.includes(id) ? checked.filter(i => i !== id) : [...checked, id])
+  }
   const selected = catalog.apps.find(a => a.id === app)
-  const matches = catalog.apps.filter(a => a.label.toLowerCase().includes(search.trim().toLowerCase()))
+  const matches = catalog.apps.filter(a => (!device || devices(a).includes(device)) && a.label.toLowerCase().includes(search.trim().toLowerCase()))
   return <>
     <header className="page-head"><h1>Категории</h1>
       <button className="primary" onClick={() => select('')}>Добавить категорию</button>
@@ -182,13 +192,43 @@ export function CatalogPage() {
     {selected && <Editor key={selected.id} app={selected} close={() => edit(undefined)}/>}
     <section className="panel stack">
       <div className="panel-head"><h2>Приложения</h2>
+        <select aria-label="Устройство в каталоге" value={device} onChange={e => filter(e.target.value)}>
+          <option value="">Все устройства</option>
+          {catalog.devices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
         <input type="search" aria-label="Поиск программ" placeholder="Поиск" value={search} onChange={e => find(e.target.value)}/>
       </div>
-      <div>{matches.map(a => <button className="catalog-row" key={a.id} aria-label={a.label} aria-pressed={a.id === app} onClick={() => edit(a.id)}>
+      <div className="toolbar">
+        <button disabled={!matches.length || action.busy} onClick={() => {
+          notify('')
+          check([...new Set([...checked, ...matches.map(a => a.id)])])
+        }}>Выбрать все</button>
+        {!!checked.length && <>
+          <button onClick={() => check([])}>Снять выбор ({checked.length})</button>
+          <select aria-label="Общая категория" value={bulk} onChange={e => choose(e.target.value)}>
+            <option value="">Выберите категорию</option>
+            {catalog.categories.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
+          </select>
+          <button className="primary" disabled={action.busy || !bulk} onClick={() =>
+            action.run('edit', {apps:checked, category:bulk}, () => {
+              notify('Категория назначена · ' + checked.length)
+              check([])
+              choose('')
+              edit(undefined)
+            })}>Применить к выбранным</button>
+        </>}
+        {notice && <span role="status">{notice}</span>}
+        {action.error && <span role="alert">{action.error}</span>}
+      </div>
+      <small>Выбор сохраняется при поиске и смене устройства. Назначения синхронизируются через общий центр.</small>
+      <div>{matches.map(a => <div className="catalog-choice" key={a.id}>
+        <input type="checkbox" aria-label={'Выбрать ' + a.label} checked={checked.includes(a.id)}
+          onChange={() => toggle(a.id)}/>
+        <button className="catalog-row" aria-label={a.label} aria-pressed={a.id === app} onClick={() => edit(a.id)}>
         <AppIcon sourceId={a.sourceId} label={a.label}/>
-        <span>{a.label}<small>{[catalog.devices.find(d => d.id === a.device)?.name, ...a.tags].filter(Boolean).join(' · ')}</small></span>
+        <span>{a.label}<small>{[...devices(a).map(id => catalog.devices.find(d => d.id === id)?.name), ...a.tags].filter(Boolean).join(' · ')}</small></span>
         <span>{a.review && 'Проверьте · '}{catalog.categories.find(c => c.id === a.category)?.name}</span>
-      </button>)}
+      </button></div>)}
       {!matches.length && <p className="muted">Нет приложений</p>}</div>
     </section>
   </>

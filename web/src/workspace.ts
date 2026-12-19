@@ -4,7 +4,7 @@ import type { Period } from './format'
 
 export type Device = { id: string; name: string; os: string }
 export type Category = { system?: boolean; id: string; name: string; color: string; icon: string }
-export type Application = { device?: string; sources?: string[]; review?: boolean; id: string; label: string; sourceId: string; category: string; tags: string[] }
+export type Application = { devices?: string[]; device?: string; sources?: string[]; review?: boolean; id: string; label: string; sourceId: string; category: string; tags: string[] }
 export type Catalog = {
   categories: Category[]
   apps: Application[]
@@ -12,6 +12,8 @@ export type Catalog = {
   tags: string[]
 }
 export type Settings = {
+  updateHours?: number
+  autoInstall?: boolean
   idleMinutes?: number
   autostart?: boolean
   gameMode: 'screen' | 'runtime'
@@ -19,7 +21,10 @@ export type Settings = {
   theme: 'dark' | 'light' | 'system'
   accent: string
 }
-export type Status = { unavailable?: boolean; notice?: string; localDevice?: string; recording: boolean; mobile: boolean; progress?: number; incomplete?: boolean }
+export type UpdateState = {
+  version: string; preview?: boolean; available?: string; busy: boolean; message?: string; checked?: number
+}
+export type Status = { updates?: UpdateState; unavailable?: boolean; notice?: string; localDevice?: string; recording: boolean; mobile: boolean; progress?: number; incomplete?: boolean }
 export type Query = Period & Pick<Settings, 'gameMode' | 'gapMinutes'> & {
   devices: string[]
   category: string | null

@@ -11,6 +11,18 @@ class GameTracker:
         self.sources = confirm or (lambda ids: sources())
         self.previous = {}
 
+    def playing(self, resource):
+        from timetrace.statistics.intervals import identify
+        if not self.previous:
+            return False
+        if identify(self.store.device, resource) in self.previous:
+            return True
+        from timetrace.app_names import installed_games
+        aliases = installed_games()
+        target = aliases.get(resource.casefold())
+        return bool(target and any(identify(self.store.device, alias) in self.previous
+                                   for alias in (target, *[k for k, v in aliases.items() if v == target])))
+
     def observe(self, now_ms: int, observations: list[ProcessObservation], complete: bool) -> None:
         with self.store.transaction():
             known = set(self.sources({item.source_id for item in observations}))

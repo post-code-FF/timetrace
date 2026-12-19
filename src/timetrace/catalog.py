@@ -78,6 +78,14 @@ def project(conn, meta):
     possible = defaultdict(list)
     me = owner(conn)
     aliases = installed_games()
+    # Older hubs keyed remote apps by their public label. Only use this fallback
+    # when it identifies a single source and there is no explicit source edit.
+    legacy = defaultdict(list)
+    for sid, row in meta.items():
+        legacy[identify(row["device"], row["label"])].append(sid)
+    for key, ids in legacy.items():
+        if len(ids) == 1 and "category" in fields.get(key, {}):
+            fields[ids[0]].setdefault("category", fields[key]["category"])
     for sid, row in meta.items():
         resource = row["resource"] or ""
         if row["category"] == "uncategorized":
@@ -113,6 +121,8 @@ def catalog(conn):
     for sid, item in meta.items():
         row = rows.setdefault(item["id"], {k: v for k, v in item.items() if k != "resource"})
         row.setdefault("sources", []).append(sid)
+        if item["device"] not in row.setdefault("devices", []):
+            row["devices"].append(item["device"])
     devices = [dict(id=owner(conn), name="Этот компьютер", os=platform_name())]
     devices.extend(dict(id=d, name=n, os=o) for d, n, o in conn.execute("SELECT id,name,os FROM sync_devices"))
     categories = [dict(c, system=c["id"] in CATEGORIES) for c in _categories(_fields(conn)).values()]

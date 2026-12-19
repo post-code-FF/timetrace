@@ -147,3 +147,107 @@ def test_refuse_forged_source(db):
     with pytest.raises(ValueError):
         accept(db, "hub", dict(owner="d"*32,stream="runs",cursor=1,
                                rows=[[1,"e"*64,0,10,10,1]]), "b"*32)
+
+
+def test_label_category_reaches_owner_even_after_source_was_refined(db):
+    from timetrace.statistics.intervals import owner
+    from timetrace.catalog import register
+    sid = register(db, owner(db), "editor", "Text Studio")
+    legacy = identify(owner(db), "Text Studio")
+    apply_operation(db, "hub", op("a"*32, "category", "office", legacy))
+    assert catalog(db)["apps"][0]["category"] == "office"
+    local_edit(db, "hub", dict(entity=sid, field="category", value="development"))
+    assert catalog(db)["apps"][0]["category"] == "development"
+
+
+def test_relay_preserves_order_across_authors_and_custom_categories(db, tmp_path):
+    author, editor = "f"*32, "a"*32
+    for device in (author, editor):
+        db.execute("INSERT INTO sync_devices VALUES(?,'A','Linux',100,'{}','token','hub')", (device,))
+    apply_operation(db, "hub", op(author, "definition", dict(name="Music", color="#abcd12", icon="music"), "music"))
+    apply_operation(db, "hub", op(author, "category", "office", "demo", 2))
+    apply_operation(db, "hub", op(editor, "category", "music", "demo", 1, [author+":2"]))
+    with SyncStore(tmp_path/"client.db")._connect() as dest:
+        for packet in outgoing(db, "hub", {}, {"changes"}, relay=True):
+            accept(dest, "hub", packet)
+        assert json.loads(dest.execute("SELECT value FROM assignments WHERE entity='demo'").fetchone()[0]) == "music"
+
+
+def test_categories_edited_before_pairing_and_remote_bulk_edit(tmp_path, monkeypatch):
+    from timetrace.sync import network
+    hub_store = SyncStore(tmp_path/"host.db")
+    store = SyncStore(tmp_path/"client.db")
+    with store._connect() as db:
+        db.execute("INSERT INTO app_intervals VALUES (1,'editor',NULL,100,200)")
+        sid = identify(store.local.id, 'editor')
+        local_edit(db, store.local.id, dict(entity='work',field='definition',
+                   value=dict(name='Work',color='#abc123',icon='work')))
+        local_edit(db, store.local.id, dict(entity=sid,field='category',value='work'))
+    with closing(network.Hub(hub_store, 0, host="127.0.0.1")) as hub, closing(network.DesktopSync(store)) as client:
+        monkeypatch.setattr(network, "PORT", hub.port)
+        client._pair(hub.invite(), "127.0.0.1")
+        link = json.loads(store.setting("link"))
+        client._sync(link)
+        with hub_store._connect() as db:
+            assert catalog(db)["apps"][0]["category"] == "work"
+            local_edit(db, hub.digest, dict(entity=sid, field='category', value='office'))
+        client._sync(link)
+        with store._connect() as db:
+            assert catalog(db)["apps"][0]["category"] == "office"
+
+
+def test_game_with_no_window_reaches_remote_library(tmp_path):
+    from timetrace.catalog import register
+    source = SyncStore(tmp_path/"game.db")
+    peer = SyncStore(tmp_path/"peer.db")
+    with source._connect() as db, peer._connect() as dest:
+        device = source.local.id
+        sid = register(db, device, 'private-folder/racer.exe', 'Racer', 'games')
+        db.execute("INSERT INTO game_runs VALUES(?,1,?,10,100,100,1)", (device, sid))
+        packets = list(outgoing(db, "hub", {}, FEATURES))
+        assert 'private-folder' not in json.dumps(packets)
+        for packet in packets:
+            accept(dest, "hub", packet)
+        row, = catalog(dest)["apps"]
+        assert (row["label"], row["category"]) == ("Racer", "games")
+
+
+def test_three_desktops_bulk_edit_round_trip(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+    from timetrace.service import Core
+    from timetrace.sync import network
+
+    def request(core, method, **params):
+        reply = core.dispatch(dict(id=1, v=1, method=method, params=params))
+        assert "error" not in reply, reply
+        return reply["result"]
+
+    with ExitStack() as stack:
+        a, b, host = [stack.enter_context(Core(tmp_path/name, headless=True))
+                      for name in ("a.db", "b.db", "host.db")]
+        hub = stack.enter_context(closing(network.Hub(host.replica, 0, host="127.0.0.1")))
+        monkeypatch.setattr(network, "PORT", hub.port)
+        for core, resource in zip((a, b, host), ("editor", "browser", "tool")):
+            core.store.open_app_interval(resource, None, 1000)
+            core.store.close_open_app_interval(1300)
+
+        def connect(core):
+            client = stack.enter_context(closing(network.DesktopSync(core.replica)))
+            client._pair(hub.invite(), "127.0.0.1")
+            return lambda: client._sync(json.loads(core.replica.setting("link")))
+
+        sync_a, sync_b = connect(a), connect(b)
+        sync_b()
+        sync_a()
+        ids = [row["id"] for row in request(a, "catalog")["apps"]]
+        assert len(ids) == 3
+        request(a, "edit", entity="project", field="definition",
+                value={"name":"Проект", "icon":"work", "color":"#abcd12"})
+        for origin, category, send, receive in ((a, "project", sync_a, sync_b), (b, "games", sync_b, sync_a)):
+            request(origin, "edit", apps=ids, category=category)
+            send()
+            receive()
+            for core in (a, b, host):
+                apps = request(core, "catalog")["apps"]
+                assert {r["id"]:r["category"] for r in apps} == dict.fromkeys(ids, category)
+                assert not request(core, "conflicts")

@@ -119,3 +119,18 @@ def resolve(conn, conflict_id, value):
     if not row:
         raise ValueError("Конфликт уже разрешён")
     return local_edit(conn, row[0], dict(entity=row[1], field=row[2], value=value))
+
+def publish_offline_categories(conn, hub):
+    """Send classifications made before pairing, without forwarding another hub's history."""
+    from timetrace.statistics.intervals import raw_sources
+    me = owner(conn)
+    local = {sid for sid, item in raw_sources(conn).items() if item["device"] == me}
+    for entity, field, raw in conn.execute("""
+        SELECT a.entity,a.field,a.value FROM assignments a
+        JOIN heads h USING(entity,field) JOIN change_log c USING(hub,entity,field,op_id)
+        WHERE h.hub=? AND c.origin=? AND a.field IN ('category','definition')
+        AND NOT EXISTS (SELECT 1 FROM heads x WHERE x.hub=? AND x.entity=a.entity AND x.field=a.field)
+        ORDER BY a.field DESC""", (me, me, hub)).fetchall():
+        value = json.loads(raw)
+        if value is not None and (field == "definition" or entity in local):
+            local_edit(conn, hub, dict(entity=entity, field=field, value=value))

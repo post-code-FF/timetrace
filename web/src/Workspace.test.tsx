@@ -17,11 +17,12 @@ function setup(mobile = false, grouped = false) {
     if (method === 'edit' && (params as any).field === 'label') game.label = (params as any).value
     const today = new Date().setHours(0,0,0,0)
     const appsMs = runtime ? 7200000 : 3600000
+    if (method === 'updates') return {id,result:{busy:true,version:'1.1.0',message:'Проверяем GitHub…'}}
     const result = {
       sync: (params as any).action==='invite' ? {code:'123456'.repeat(4),addresses:['192.0.2.10']} : (params as any).action==='previewTransfer' ? {id:'x',records:12,devices:['pc']} : {host:mobile,linked:!mobile,archives:['old']},
       conflicts: [{id:'conflict',entity:'g',field:'label',variants:[{value:'Вариант 1'},{value:'Вариант 2'}]}],
       settings: Object.assign(settings, method === 'settings' ? params : {}),
-      status: { recording: !mobile, mobile, localDevice:'pc' },
+      status: { updates: {version:'1.1.0',busy:false}, recording: !mobile, mobile, localDevice:'pc' },
       catalog: icon ? {dataUrl:null} : (params as any).previewSplit ? {
         group:game, sources:['a','b'].map(id => ({id, label:'Источник '+id, category:'games', tags:['ПК']}))
       } : {apps:[game], tags:[], devices, categories:[{id:'games',name:'Игры'}]},
@@ -159,4 +160,23 @@ test('период списка и сортировка не меняют выб
   expect(screen.getByRole('button',{name:'Категория ↑'})).toBeVisible()
   await user.click(screen.getByRole('button',{name:'Предыдущий день'}))
   expect(await screen.findByRole('button',{name:/За день/})).toBeVisible()
+})
+
+test('назначение категории всем найденным приложениям', async () => {
+  const user = setup()
+  await user.click(await screen.findByRole('button',{name:'Категории'}))
+  await user.click(screen.getByRole('button',{name:'Выбрать все'}))
+  await user.selectOptions(screen.getByLabelText('Общая категория'), 'games')
+  await user.click(screen.getByRole('button',{name:'Применить к выбранным'}))
+  expect(await screen.findByText(/Категория назначена/)).toBeVisible()
+})
+
+test('настройка обновлений на компьютере', async () => {
+  const user = setup()
+  await user.click(await screen.findByRole('button',{name:'Настройки'}))
+  expect(screen.getByText(/Версия 1.1.0/)).toBeVisible()
+  await user.selectOptions(screen.getByLabelText('Автоматическая проверка'), '6')
+  expect(screen.getByLabelText('Автоматическая проверка')).toHaveValue('6')
+  await user.click(screen.getByRole('button',{name:'Проверить обновления'}))
+  expect(await screen.findByText('Проверяем GitHub…')).toBeVisible()
 })

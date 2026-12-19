@@ -6,6 +6,7 @@ Steam/Proton отдаёт окну класс ``steam_app_<id>``, Wine — им�
 ``.desktop``-файлам (Steam, PortProton, Lutris, Bottles и т. п.).
 """
 
+import os
 import re
 import sys
 import threading
@@ -13,10 +14,12 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from timetrace.game_files import installation_binaries, wine_binaries, wine_paths
 from timetrace.desktop_entries import application_dirs, entries, find_entry, game_executable
 
 _STEAM_APP_RE = re.compile(r"^steam_app_(\d+)$")
 _RUNGAMEID_RE = re.compile(r"steam://rungameid/(\d+)")
+_INSTALL_RE = re.compile(r'"installdir"\s+"([^"/\\]+)"', re.I)
 _ACF_NAME_RE = re.compile(r'"name"\s+"([^"]*)"')
 _VDF_PATH_RE = re.compile(r'"path"\s+"([^"]*)"')
 _SHORTCUT_RE = re.compile(rb"\x02appid\x00(.{4}).*?\x01appname\x00([^\x00]*)\x00", re.S | re.I)
@@ -28,6 +31,12 @@ _STEAM_ROOTS = [
     _HOME / ".steam" / "root",
     _HOME / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
 ]
+if sys.platform == "win32":
+    _STEAM_ROOTS.extend(Path(os.environ[key]) / "Steam" for key in ("ProgramFiles(x86)", "ProgramFiles")
+                        if key in os.environ)
+elif sys.platform == "darwin":
+    _STEAM_ROOTS.append(_HOME / "Library/Application Support/Steam")
+
 _DESKTOP_DIRS = application_dirs() + [
     _HOME / "Desktop",
     _HOME / "Рабочий стол",
@@ -51,6 +60,7 @@ class AppNameResolver:
         self._cache: dict[str, str] = {}
 
     def display_name(self, resource_class: str, window_title: str | None = None) -> str:
+        self._load()
         if window_title:
             return self._resolve(resource_class, window_title)
         key = resource_class
@@ -71,7 +81,8 @@ class AppNameResolver:
         return self._games.copy()
 
     def cached_steam_icons(self, resource):
-        match = _STEAM_APP_RE.fullmatch(resource)
+        self._load()
+        match = _STEAM_APP_RE.fullmatch(self._games.get(resource.casefold(), resource))
         if match:
             for root in self._steam_roots:
                 folder = root / "appcache/librarycache" / match.group(1)
@@ -81,15 +92,13 @@ class AppNameResolver:
 
     def icon_name(self, resource_class: str) -> str | None:
         """Имя иконки из .desktop-файла игры Steam (steam_icon_<id>)."""
+        self._load()
+        resource_class = self._games.get(resource_class.casefold(), resource_class)
         match = _STEAM_APP_RE.match(resource_class)
         if match:
-            self._load()
             app_id = int(match.group(1))
             return self._steam_icons.get(app_id, f"steam_icon_{app_id}")
-        if resource_class.casefold().endswith(".exe"):
-            self._load()
-            return self._exe_names.get(resource_class.casefold(), (None, None))[1]
-        return None
+        return self._exe_names.get(resource_class.casefold(), (None, None))[1]
 
     def _resolve(self, resource_class: str, window_title: str | None) -> str:
         if resource_class.startswith("macos:"):
@@ -110,19 +119,18 @@ class AppNameResolver:
                             return str(name)
                     return Path(path).stem
             return identifier
+        self._load()
+        resource_class = self._games.get(resource_class.casefold(), resource_class)
         match = _STEAM_APP_RE.match(resource_class)
         if match:
-            self._load()
             name = self._steam_names.get(int(match.group(1)))
             if name:
                 return name
             title = (window_title or "").strip()
             return title or f"Steam App {match.group(1)}"
+        if known := self._exe_names.get(resource_class.casefold()):
+            return known[0]
         if resource_class.lower().endswith(".exe"):
-            self._load()
-            known = self._exe_names.get(resource_class.lower())
-            if known:
-                return known[0]
             if sys.platform == "win32" and "\\" in resource_class:
                 from timetrace.windows_apps import executable_display_name
                 return executable_display_name(resource_class)
@@ -143,12 +151,34 @@ class AppNameResolver:
                 return
             names: dict[int, str] = {}
             self._games = {}
+            self._aliases = {}
+            self._wine_entries = {}
             self._steam_icons.clear()
             self._exe_names.clear()
             self._cache.clear()
             for root in dict.fromkeys(p.resolve() for p in self._steam_roots):
                 self._load_steam_root(root, names)
             self._load_desktop_games(names)
+            owners = {}
+            for key, (binaries, _, _) in self._wine_entries.items():
+                for alias in binaries:
+                    owners.setdefault(alias, set()).add(key)
+            for key, (binaries, name, icon) in self._wine_entries.items():
+                unique = [a for a in binaries if len(owners[a]) == 1 and a not in self._aliases]
+                if not unique:
+                    continue
+                target = unique[0]
+                self._exe_names[target] = (name, icon)
+                for alias in unique:
+                    self._games[alias] = target
+            for alias, targets in self._aliases.items():
+                if len(targets) == 1:
+                    target, = targets
+                    if target in self._games:
+                        self._games[alias] = target
+                else:
+                    self._games.pop(alias, None)
+                    self._exe_names.pop(alias, None)
             self._steam_names = names
             self._expires = time.monotonic() + 60
 
@@ -178,8 +208,14 @@ class AppNameResolver:
                 if found and found.group(1):
                     title = found.group(1)
                     names.setdefault(app_id, title)
-                    if not title.casefold().startswith(("proton ", "steam linux runtime", "steamworks common", "steam runtime", "steamvr")):
+                    if not title.casefold().startswith(("proton ", "steam linux runtime", "steamworks common",
+                                                        "steam runtime", "steamvr", "wallpaper engine",
+                                                        "steam controller configs")):
                         self._steam_game(app_id)
+                        folder = _INSTALL_RE.search(text)
+                        if folder and folder[1] not in (".", ".."):
+                            for exe in installation_binaries(library / "common" / folder[1]):
+                                self._aliases.setdefault(exe, set()).add(f"steam_app_{app_id}")
         try:
             shortcut_files = list((root / "userdata").glob("*/config/shortcuts.vdf"))
         except OSError:
@@ -219,11 +255,19 @@ class AppNameResolver:
                 if icon:
                     self._steam_icons.setdefault(app_id, icon)
                 continue
-            wine = re.findall(r"([^\s/\\\"']+\.exe)\b", exec_line, re.I)
-            for exe in wine:
+            wine = wine_paths(exec_line)
+            if not entry.get("Categories") and "portproton" in exec_line.casefold():
+                is_game = True
+            for path in wine:
+                binaries = sorted(set(wine_binaries(path)), key=lambda key: (len(key), key))
+                if not binaries:
+                    continue
                 if is_game:
-                    self._games[exe.casefold()] = exe.casefold()
-                self._exe_names.setdefault(exe.lower(), (name, icon))
+                    if wmclass := entry.get("StartupWMClass"):
+                        binaries.append(wmclass.casefold())
+                    self._wine_entries.setdefault(path, (binaries, name, icon))
+                else:
+                    self._exe_names.setdefault(binaries[0], (name, icon))
             if not is_game or wine:
                 continue
             exe = game_executable(exec_line)

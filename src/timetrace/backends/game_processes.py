@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 import psutil
 
+from timetrace.game_files import game_binary
+
 
 @dataclass(frozen=True)
 class ProcessObservation:
@@ -22,7 +24,7 @@ def match_process(exe, args, steam_id, games):
         name = next((ntpath.basename(s).casefold() for s in args
                      if s.casefold().endswith(".exe")), "")
     stem = name.removesuffix(".exe")
-    if (not name or stem.startswith(("python", "proton"))
+    if (not name or not game_binary(name) or stem.startswith(("python", "proton"))
             or stem in {"bash", "sh", "env", "gamescope", "lutris", "heroic", "wineboot",
                         "start", "cmd", "steam-runtime", "steamwebhelper", "rundll32",
                         "regsvr32", "msiexec", "winebus", "bwrap", "reaper", "gamemoderun",
@@ -70,6 +72,9 @@ def snapshot(games):
                 except (psutil.AccessDenied, NotImplementedError):
                     complete = False
             source = match_process(exe, args, steam_id, games)
+            # Wine may expose the Windows binary as comm and a Unix loader as exe.
+            if not source and name.casefold().endswith(".exe") and ntpath.basename(exe).startswith("wine"):
+                source = match_process(name, [], steam_id, games)
             if source:
                 result.append(ProcessObservation(process.pid, int(process.create_time()*1000), source))
         except psutil.NoSuchProcess:

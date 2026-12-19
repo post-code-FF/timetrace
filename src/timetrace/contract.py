@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 
 METHODS = frozenset({
     "timeline", "summary", "app", "sessions", "catalog", "edit",
-    "conflicts", "resolve", "sync", "settings", "rebuild", "status",
+    "conflicts", "resolve", "sync", "settings", "rebuild", "status", "updates",
 })
 
 

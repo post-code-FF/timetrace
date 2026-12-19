@@ -29,7 +29,10 @@ class TrackingCoordinator:
         fullscreen_playback: Callable[[str, bool], bool] | None = None,
         game_tracker=None,
         game_monitor=None,
+        gamepad=None,
     ) -> None:
+        self._gamepad = gamepad
+        self._pad_ts = None
         self._games = game_tracker
         self._monitor = game_monitor
         self._awake_since = 0
@@ -137,6 +140,8 @@ class TrackingCoordinator:
         if kind == "games":
             if self._games and not self._sleeping and event[3] >= self._awake_since:
                 self._games.observe(event[4], event[1], event[2])
+                if self._idle:
+                    self._refresh_presence(event[4])
         elif kind == "idle":
             self._on_idle(event[1])
         elif kind == "resume":
@@ -151,6 +156,8 @@ class TrackingCoordinator:
             idle, blocked, ts = event[1:]
             if (idle, blocked) != (self._idle, self._blocked):
                 self._idle, self._blocked = idle, blocked
+                if blocked:
+                    self._pad_ts = None
                 self._refresh_presence(ts)
         elif kind == "fullscreen":
             if self._fullscreen != event[1]:
@@ -167,6 +174,7 @@ class TrackingCoordinator:
         if self._games:
             self._games.stop(ts)
         self._sleeping = True
+        self._pad_ts = None
         self._refresh_presence(ts)
 
     def _on_resume(self, ts: int) -> None:
@@ -185,7 +193,11 @@ class TrackingCoordinator:
                 watching_video = self._fullscreen_playback(self._current_window[0], self._fullscreen)
             except Exception:
                 log.debug("Unable to read fullscreen playback state", exc_info=True)
-        away = self._blocked or (self._idle and not watching_video)
+        # Gamepad input often does not reset desktop keyboard/mouse idle timers.
+        playing = (self._idle and self._current_window and
+                   ((self._pad_ts is not None and ts - self._pad_ts < self._threshold_ms)
+                    or (self._gamepad is None and self._games and self._games.playing(self._current_window[0]))))
+        away = self._blocked or (self._idle and not watching_video and not playing)
         state = "sleep" if self._sleeping else ("idle" if away else "active")
         if state == self._presence_state:
             return
@@ -219,7 +231,18 @@ class TrackingCoordinator:
 
     def checkpoint(self) -> None:
         self.process_pending_events()
-        self._store.checkpoint(max(self._last_ts, self._clock()))
+        ts = max(self._last_ts, self._clock())
+        if self._gamepad:
+            if self._gamepad.poll() and not self._sleeping and not self._blocked:
+                self._pad_ts = ts
+            if self._pad_ts is not None:
+                if ts - self._pad_ts >= self._threshold_ms:
+                    self._pad_ts = None
+                if self._idle:
+                    with self._store.transaction():
+                        self._refresh_presence(ts)
+                    self._last_ts = ts
+        self._store.checkpoint(ts)
 
     def stop(self) -> None:
         if self._stopped:
@@ -231,6 +254,8 @@ class TrackingCoordinator:
             self._monitor.stop()
         if self._games:
             self._games.stop(now_ts)
+        if self._gamepad:
+            self._gamepad.close()
         self._store.session_break(now_ts)
         for backend in (self._idle_backend, self._window_backend, self._sleep_backend):
             try:

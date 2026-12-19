@@ -31,10 +31,12 @@ from .sync.network import DesktopSync
 from .sync.storage import SyncStore
 from .tracking.coordinator import TrackingCoordinator
 from .tracking.game_runs import GameTracker
+from .updates import Updater
 
 LIMIT = 1024 * 1024
 READS = {"app", "summary", "timeline", "sessions", "catalog", "conflicts"}
-DEFAULTS = dict(theme="system", accent="#9979ff", gameMode="screen", gapMinutes=10, idleMinutes=5)
+DEFAULTS = dict(theme="system", accent="#9979ff", gameMode="screen", gapMinutes=10, idleMinutes=5,
+                updateHours=24, autoInstall=False)
 
 
 def now_ms():
@@ -48,7 +50,8 @@ def validate(condition):
 
 def settings(conn):
     raw = dict(conn.execute("SELECT key,value FROM sync_settings WHERE key IN "
-                            "('theme','accent','gameMode','gapMinutes','idleMinutes')"))
+                            "('theme','accent','gameMode','gapMinutes','idleMinutes','updateHours','autoInstall')"))
+    raw["autoInstall"] = raw.get("autoInstall") == "1"
     return {k: type(v)(raw.get(k, v)) for k, v in DEFAULTS.items()}
 
 
@@ -103,7 +106,9 @@ def desktop_backends():
     else:
         from .backends.sleep_monitor import SleepMonitor as Sleep
         from .backends.playback_linux import is_playing_fullscreen as playback
-    return dict(idle_backend=select_idle_backend(*env), window_backend=select_window_backend(*env),
+    from .backends.gamepad import LinuxGamepads
+    return dict(gamepad=LinuxGamepads() if sys.platform.startswith("linux") else None,
+                idle_backend=select_idle_backend(*env), window_backend=select_window_backend(*env),
                 sleep_backend=Sleep(), fullscreen_playback=playback)
 
 
@@ -118,6 +123,8 @@ class Core:
             self.import_preferences()
         self.sync = None if headless else DesktopSync(self.replica)
         self.closed = threading.Event()
+        self.updater = Updater(self.replica, self.closed)
+        self.update_hours = settings(self.store._conn)["updateHours"]
         self.owner = threading.get_ident()
         self.games = GameTracker(self.store, confirm=lambda ids:
             catalog.game_candidates(self.store._conn, observed=ids).values())
@@ -131,7 +138,7 @@ class Core:
         self.tracker.start()
         self.tick()
         handlers = {method: self.handler(method) for method in READS | {"settings", "status", "edit",
-                                                                       "resolve", "rebuild", "sync"}}
+                                                                       "resolve", "rebuild", "sync", "updates"}}
         self.dispatch = Contract(handlers).dispatch
 
     def import_preferences(self):
@@ -180,6 +187,8 @@ class Core:
 
     def tick(self):
         self.tracker.checkpoint()
+        if not self.headless and getattr(sys, "frozen", False) and self.updater.due(self.update_hours):
+            self.updater.start(automatic=True)
         if self.zone:
             if not rebuild_chunk(self.store._conn, 7, self.zone):
                 self.zone = None
@@ -247,10 +256,13 @@ class Core:
 
     def write(self, method, params):
         conn = self.store._conn
+        if method == "updates":
+            validate(set(params) == {"action"} and params["action"] in ("check", "install"))
+            return self.updater.start(installing=params["action"] == "install")
         if method == "status":
             validate(not params)
             backend = self.tracker._window_backend
-            return dict(recording=not self.closed.is_set(), mobile=False, localDevice=self.store.device,
+            return dict(updates=self.updater.status(), recording=not self.closed.is_set(), mobile=False, localDevice=self.store.device,
                         unavailable=isinstance(backend, NullActiveWindowBackend),
                         notice=getattr(backend, "extension_notice", None),
                         progress=0 if self.zone else None)
@@ -269,6 +281,8 @@ class Core:
             validate(options["theme"] in ("system", "dark", "light") and
                      options["gameMode"] in ("runtime", "screen") and
                      re.fullmatch("#[0-9a-fA-F]{6}", options["accent"]) and
+                     type(options["updateHours"]) is int and options["updateHours"] in (0, 1, 6, 24, 168) and
+                     type(options["autoInstall"]) is bool and
                      type(options["idleMinutes"]) is int and 1 <= options["idleMinutes"] <= 1440)
             with self.store.transaction():
                 conn.execute("BEGIN IMMEDIATE")
@@ -276,11 +290,26 @@ class Core:
                     if key == "gapMinutes":
                         changes.local_edit(conn, self.hub(), dict(entity="settings", field=key, value=value))
                     else:
-                        conn.execute("INSERT OR REPLACE INTO sync_settings VALUES(?,?)", (key, str(value)))
+                        conn.execute("INSERT OR REPLACE INTO sync_settings VALUES(?,?)", (key, str(int(value) if type(value) is bool else value)))
+            self.update_hours = options["updateHours"]
             if "idleMinutes" in params:
                 self.tracker.update_idle_threshold(options["idleMinutes"])
             return self.preferences()
         if method == "edit":
+            if set(params) == {"apps", "category"}:
+                ids = params["apps"]
+                validate(isinstance(ids, list) and 1 <= len(ids) <= 4096 and
+                         all(isinstance(s, str) for s in ids) and len(ids) == len(set(ids)))
+                with self.store.transaction():
+                    conn.execute("BEGIN IMMEDIATE")
+                    apps = {a["id"]: a for a in catalog.catalog(conn)["apps"]}
+                    validate(set(ids) <= apps.keys())
+                    hub = self.hub()
+                    for key in ids:
+                        for entity in dict.fromkeys([key, *apps[key]["sources"]]):
+                            changes.local_edit(conn, hub, dict(entity=entity, field="category",
+                                                              value=params["category"]))
+                return dict(updated=len(ids))
             batch = set(params) == {"changes"}
             edits = params["changes"] if batch else [params]
             validate(isinstance(edits, list) and 1 <= len(edits) <= 16)

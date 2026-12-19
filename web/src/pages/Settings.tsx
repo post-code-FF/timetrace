@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { useState } from 'react'
-import { type Settings, useAction, useWorkspace } from '../workspace'
+import { useEffect, useState } from 'react'
+import { type Settings, type UpdateState, useAction, useWorkspace } from '../workspace'
 
 const palette = ['#9979ff', '#5789ff', '#22b8a5', '#f7a350', '#e06295', '#ea5d52']
 
@@ -18,12 +18,48 @@ function Threshold({ field, label, min, max }: {
   </form>
 }
 
+function Updates({ state }: { state: UpdateState }) {
+  const { settings, saveSettings, refresh } = useWorkspace()
+  const action = useAction()
+  const [pending, setPending] = useState<UpdateState>()
+  useEffect(() => setPending(undefined), [state])
+  const info = pending ?? state
+  const hours = settings.updateHours ?? 24
+  const start = (command: string) => action.run<UpdateState>('updates', { action: command }, setPending, false)
+  useEffect(() => {
+    if (!info.busy) return
+    const id = setTimeout(refresh, 1200)
+    return () => clearTimeout(id)
+  }, [info, refresh])
+  return <section className="panel stack controls">
+    <div className="panel-head"><h2>Обновления</h2><span>Версия {info.version}</span></div>
+    <div className="toolbar">
+      <label>Автоматическая проверка<select aria-label="Автоматическая проверка" value={hours}
+        onChange={e => saveSettings({updateHours: Number(e.target.value)})}>
+        <option value="0">Только вручную</option><option value="1">Каждый час</option>
+        <option value="6">Каждые 6 часов</option><option value="24">Раз в сутки</option>
+        <option value="168">Раз в неделю</option>
+      </select></label>
+      <button disabled={action.busy || info.busy} onClick={() => start('check')}>Проверить обновления</button>
+      {info.available && <button className="primary" disabled={action.busy || info.busy}
+        onClick={() => start('install')}>Установить {info.available}</button>}
+    </div>
+    <label className="check"><input type="checkbox" checked={!!settings.autoInstall} disabled={!hours}
+      onChange={e => saveSettings({autoInstall:e.target.checked})}/>Автоматически устанавливать обновления с GitHub</label>
+    <small>{info.preview && 'Preview обновляется отдельно от основной версии. '}Система может запросить подтверждение установки.</small>
+    {info.message && <span role="status">{info.message}</span>}
+    {!!info.checked && <small>Последняя проверка · {new Date(info.checked*1000).toLocaleString('ru-RU')}</small>}
+    {action.error && <div role="alert">{action.error}</div>}
+  </section>
+}
+
 export function Preferences() {
   const { settings, saveSettings, status } = useWorkspace()
   const { busy, error, run } = useAction()
   const [started, setStarted] = useState(false)
   return <>
     <h1>Настройки</h1>
+    {status.updates && <Updates state={status.updates}/>}
     <section className="panel stack controls">
       <h2>Оформление</h2>
       <label>Тема<select aria-label="Тема" value={settings.theme}

@@ -10,6 +10,6 @@ fn version_without_display_or_tracker() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "TimeTrace 1.0.0"
+        "TimeTrace 1.0.1"
     );
 }

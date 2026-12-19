@@ -42,5 +42,5 @@ with tempfile.TemporaryDirectory() as home:
     db = home/'data/timetrace/data.db'
     with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True) as conn:
         assert conn.execute('select count(end_ts) from presence_intervals').fetchone() == (1,)
-    assert subprocess.check_output([lib/'timetrace','--version'],env=env,text=True).strip().endswith('1.0.0')
+    assert subprocess.check_output([lib/'timetrace','--version'],env=env,text=True).strip().endswith('1.0.1')
 print('OK: isolated profile, service, reports, desktop launcher and exit')

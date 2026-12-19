@@ -293,3 +293,16 @@ def test_invitation_shows_address_and_prevents_parallel_pair(tmp_path, monkeypat
         core.sync.status = "Подключение…"
         assert core.dispatch(request("sync"))["result"]["pairing"]
         assert core.dispatch(request("sync", {"action":"host"}))["error"]["code"] == "busy"
+
+
+def test_bulk_category_includes_all_selected_devices(tmp_path):
+    from timetrace.service import Core
+    from timetrace.catalog import register, catalog
+    with Core(tmp_path/"bulk.db", headless=True) as core:
+        conn = core.store._conn
+        ids = [register(conn, core.store.device if i%2 else "a"*32, f"app{i}", f"App {i}") for i in range(24)]
+        conn.commit()
+        result = core.dispatch(dict(id=1, v=1, method="edit", params=dict(apps=ids, category="media")))
+        assert "error" not in result, result
+        assert {r["category"] for r in catalog(conn)["apps"]} == {"media"}
+        assert conn.execute("SELECT count(*) FROM change_log").fetchone()[0] == 24

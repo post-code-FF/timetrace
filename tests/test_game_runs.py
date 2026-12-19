@@ -138,3 +138,67 @@ def test_native_steam_visibility(monkeypatch):
 
     monkeypatch.setattr(psutil, "process_iter", lambda: [Native()])
     assert snapshot({"steam_app_99": "game"}) == ([], False)
+
+
+def test_focused_game_survives_desktop_idle_but_not_focus_loss_or_lock(store):
+    from timetrace.backends.idle_base import NullIdleBackend
+    from timetrace.backends.window_base import NullActiveWindowBackend
+    from timetrace.tracking.coordinator import TrackingCoordinator
+    from timetrace.statistics.intervals import identify
+    sid = identify(store.device, "race.exe")
+    tracker = GameTracker(store, lambda: {sid})
+    core = TrackingCoordinator(store, NullIdleBackend(), NullActiveWindowBackend(), 5 * MIN,
+                               clock=lambda: 0, game_tracker=tracker)
+    core.start()
+    core._queue.put(("window", "race.exe", None, 1))
+    core._queue.put(("games", [ProcessObservation(3, 0, sid)], True, 2, 2))
+    core._queue.put(("idle", 5 * MIN))
+    core._queue.put(("window", "browser", None, 110 * MIN))
+    core._queue.put(("window", "race.exe", None, 115 * MIN))
+    core._queue.put(("session", True, True, 120 * MIN))
+    core._queue.put(("games", [], True, 130 * MIN, 130 * MIN))
+    core.process_pending_events()
+    assert runs(store) == [(2, 130 * MIN)]
+    assert runs(store, "app_intervals") == [(1, 110 * MIN), (115 * MIN, 120 * MIN)]
+
+
+def test_gamepad_resumes_then_expires_even_while_game_keeps_running(store):
+    from timetrace.backends.idle_base import NullIdleBackend
+    from timetrace.backends.window_base import NullActiveWindowBackend
+    from timetrace.tracking.coordinator import TrackingCoordinator
+    from timetrace.statistics.intervals import identify
+    sid = identify(store.device, "race.exe")
+    class Pad:
+        active = False
+        def poll(self):
+            return self.active
+        def close(self):
+            pass
+    pad = Pad()
+    now = 0
+    core = TrackingCoordinator(store, NullIdleBackend(), NullActiveWindowBackend(), 5 * MIN,
+                               clock=lambda: now, game_tracker=GameTracker(store, lambda: {sid}), gamepad=pad)
+    core.start()
+    core._queue.put(("window", "race.exe", None, 1))
+    core._queue.put(("games", [ProcessObservation(3, 0, sid)], True, 2, 2))
+    core._queue.put(("idle", 5 * MIN))
+    now = 6 * MIN
+    pad.active = True
+    core.checkpoint()
+    pad.active = False
+    now = 11 * MIN
+    core.checkpoint()
+    assert runs(store, "app_intervals") == [(1, 5*MIN), (6*MIN, 11*MIN)]
+    assert runs(store) == [(2, None)]
+
+
+def test_gamepad_dead_zone_buttons_and_triggers():
+    from timetrace.backends.gamepad import PadState
+    pad = PadState({0: (-32768, 32767, 0), 2: (0, 255, 0), 16: (-1, 1, 0)})
+    assert not pad.feed(3, 0, 900)
+    assert pad.feed(3, 0, 13000)
+    assert not pad.feed(3, 0, 13100)
+    assert pad.feed(3, 2, 60)
+    assert pad.feed(3, 16, -1)
+    assert not pad.feed(1, 30, 1)
+    assert pad.feed(1, 304, 1)

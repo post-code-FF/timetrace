@@ -273,3 +273,5 @@ dd { font-weight: 600; margin-top: 4px }
 .catalog-row small { display: block }
 .catalog-row > :last-child { text-align: right }
 .pin { font-size: 1.25rem; font-weight: bold; letter-spacing: .06em }
+.catalog-choice { display: grid; grid-template-columns: 24px minmax(0,1fr); align-items: center; gap: 8px }
+.catalog-choice input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; cursor: pointer }

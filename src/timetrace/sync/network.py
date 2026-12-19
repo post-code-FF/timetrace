@@ -20,6 +20,7 @@ from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 
 from timetrace.sync import extensions
+from timetrace.sync.changes import publish_offline_categories
 from timetrace.sync.protocol import (
     ANNOUNCE, DISCOVER, MAX_DEVICES, PORT, TIMEOUT, VERSION, Frames, fingerprint,
     fingerprint_digits, normalize_code, validate_cursors,
@@ -189,6 +190,8 @@ class Hub:
         self._attempts = 0
         self._slots = threading.BoundedSemaphore(8)
         self._workers = ThreadPoolExecutor(max_workers=8, thread_name_prefix="timetrace-peer")
+        with store._connect() as conn:
+            publish_offline_categories(conn, self.digest)
         self._thread = threading.Thread(target=self._serve, name="timetrace-hub", daemon=True)
         self._thread.start()
 
@@ -480,6 +483,8 @@ class DesktopSync:
                         raise ValueError("Код не принят. Получите новый код на центре.")
                     with self._connection_lock:
                         if not self._stop.is_set():
+                            with self.store._connect() as conn:
+                                publish_offline_categories(conn, digest)
                             self.store.set_setting("link", json.dumps(
                                 {"address": endpoint, "fingerprint": digest, "token": token}
                             ))

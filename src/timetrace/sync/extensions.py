@@ -9,7 +9,7 @@ from timetrace.statistics.intervals import owner
 from .changes import apply_operation
 from .storage import SyncStore, valid_number, valid_id, validate_rows
 
-FEATURES = ("runs", "coverage", "sources", "changes", "icons128", "archive")
+FEATURES = ("runs", "coverage", "sources", "gameInfo", "changes", "icons128", "archive")
 TABLE = {"runs":"game_runs", "coverage":"game_coverage"}
 
 
@@ -68,6 +68,15 @@ def _stream(conn, hub, device, kind, after, local, relay):
                     "USING(source_id,device) WHERE i.device=? AND i.kind='a' AND i.id>? ORDER BY i.id LIMIT 256",
                     (device,after)):
                 yield seq, [seq,sid,label]
+    elif kind == "gameInfo":
+        # Runs can exist without focus. Send public labels, never local paths.
+        from timetrace.statistics.intervals import raw_sources
+        games = conn.execute("SELECT id,source_id FROM game_runs WHERE device=? AND id>? "
+                             "ORDER BY id LIMIT 256", (device, after)).fetchall()
+        meta = raw_sources(conn) if games else {}
+        for seq, sid in games:
+            if sid in meta and meta[sid]["device"] == device:
+                yield seq, [sid, meta[sid]["label"][:512]]
     elif kind in TABLE:
         table = TABLE[kind]
         for rev, *row in conn.execute(
@@ -75,10 +84,6 @@ def _stream(conn, hub, device, kind, after, local, relay):
                 f"FROM {table} t JOIN {table}_changes c USING(device,id) WHERE t.device=? "
                 "AND revision>? ORDER BY revision LIMIT 256", (device,after)):
             yield rev, row
-    elif kind == "changes":
-        for rev, body in conn.execute("SELECT revision,body FROM change_log WHERE hub=? AND origin=? "
-                "AND revision>? ORDER BY revision LIMIT 256", (hub,device,after)):
-            yield rev, json.loads(body)
     elif kind == "icons128":
         for rev,sid,digest,pixels in conn.execute("SELECT revision,source_id,hash,pixels FROM icons128 "
                 "WHERE device=? AND revision>? ORDER BY revision LIMIT 4", (device,after)):
@@ -99,7 +104,7 @@ def outgoing(conn, hub, known, features, *, relay=False):
     if relay:
         devices.update(d for d, in conn.execute("SELECT id FROM sync_devices WHERE token_hash IS NOT NULL"))
     for device in sorted(devices):
-        streams = [k for k in FEATURES if k in features]
+        streams = [k for k in FEATURES if k in features and k != "changes"]
         if device in archive and device != me:
             streams = ["archive"] if "archive" in features else []
         else:
@@ -118,6 +123,36 @@ def outgoing(conn, hub, known, features, *, relay=False):
                 last = rev
             if batch:
                 yield dict(owner=device, stream=kind, cursor=last, rows=batch)
+
+    if "changes" in features:
+        yield from _ordered_changes(conn, hub, (devices - archive) | {me}, known)
+
+
+def _ordered_changes(conn, hub, devices, known):
+    # A custom category or a parent edit may come from another author.
+    # Preserve the hub's commit order while keeping per-author resumable cursors.
+    after = {d: known.get(f"{d}/changes", 0) for d in devices}
+    if not all(map(valid_number, after.values())):
+        raise ValueError("Неверный курсор")
+    current, batch, size, last = None, [], 0, 0
+    count = 0
+    for rev, author, body in conn.execute(
+            "SELECT revision,origin,body FROM change_log WHERE hub=? AND revision>? ORDER BY revision",
+            (hub, min(after.values()))):
+        if author not in after or rev <= after[author]:
+            continue
+        length = len(body.encode())
+        if batch and (current != author or size+length > 512*1024 or len(batch) == 256):
+            yield dict(owner=current, stream="changes", cursor=last, rows=batch)
+            batch, size = [], 0
+            count += 1
+            if count == 256:
+                return
+        current, last = author, rev
+        batch.append(json.loads(body))
+        size += length
+    if batch:
+        yield dict(owner=current, stream="changes", cursor=last, rows=batch)
 
 
 def accept(conn, hub, packet, expected=None):
@@ -167,6 +202,15 @@ def accept(conn, hub, packet, expected=None):
                                     (device,seq)).fetchone():
                     raise ValueError("Нет записи истории")
                 refine(conn,device,seq,sid,label)
+            elif kind == "gameInfo":
+                sid, label = row
+                if not (isinstance(sid, str) and len(sid) == 64 and
+                        isinstance(label, str) and 0 < len(label) <= 512):
+                    raise ValueError("Недопустимая игра")
+                conn.execute("""INSERT INTO app_sources(source_id,device,label,auto_category)
+                    VALUES(?,?,?,'games') ON CONFLICT(source_id) DO UPDATE SET
+                    label=excluded.label,auto_category='games' WHERE device=excluded.device""",
+                    (sid, device, label))
             elif kind in TABLE:
                 seq,sid,a,b,checkpoint,version = row
                 if not (all(map(valid_number,(seq,a,checkpoint,version))) and a<=checkpoint

@@ -233,7 +233,18 @@ final class HubServer implements Closeable {
         String revision = status.optString("icon_revision");
         boolean wantsIcons = iconCursors != null && HubDatabase.validIconRevision(revision)
                 && !revision.equals(database.iconRevision(owner));
-        frames.send(message("ready").put("cursors", database.cursors(owner)).put("send_icons", wantsIcons));
+        JSONObject ready = message("ready").put("cursors", database.cursors(owner)).put("send_icons", wantsIcons);
+        JSONArray offered = request.optJSONArray("features");
+        Set<String> features = new java.util.HashSet<>();
+        if (offered != null) {
+            for (int i = 0; i < offered.length(); i++) {
+                String feature = offered.optString(i);
+                if (CategoryRelay.supported(feature)) features.add(feature);
+            }
+        }
+        if (!features.isEmpty()) ready.put("features", new JSONArray(features))
+                .put("extensions", database.metadataCursors(owner));
+        frames.send(ready);
         JSONObject batch = frames.receive();
         if (wantsIcons && "icons".equals(batch.getString("type"))) {
             status.put("icons", batch.optJSONObject("icons"));
@@ -270,6 +281,27 @@ final class HubServer implements Closeable {
             }
         }
         frames.send(message("end"));
+        if (features.isEmpty()) return;
+        for (int i = 0; ; ++i) {
+            JSONObject packet = frames.receive();
+            if ("complete".equals(packet.getString("type"))) break;
+            if (i >= 1023 || !features.contains(packet.getString("stream")))
+                throw new JSONException("Unexpected metadata");
+            database.savePacket(owner, packet);
+        }
+        JSONObject known = request.getJSONObject("extensions");
+        int sent = 0;
+        try (android.database.Cursor rows = database.packets(owner)) {
+            while (sent < 256 && rows.moveToNext()) {
+                String stream = rows.getString(1);
+                if (!features.contains(stream)) continue;
+                String key = rows.getString(0) + "/" + stream;
+                if (rows.getLong(2) <= known.optLong(key, 0)) continue;
+                frames.send(new JSONObject(rows.getString(3)));
+                sent++;
+            }
+        }
+        frames.send(message("complete"));
     }
 
     private static JSONObject message(String type) throws JSONException {

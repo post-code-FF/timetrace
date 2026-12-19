@@ -171,8 +171,10 @@ class SyncStore:
     def recent_apps(self) -> list[str]:
         with self._connect() as conn:
             return [row[0] for row in conn.execute(
-                "SELECT resource_class FROM app_intervals GROUP BY resource_class "
-                "ORDER BY MAX(id) DESC LIMIT ?", (MAX_ICONS,)
+                "SELECT resource_class FROM (SELECT resource_class,start_ts FROM app_intervals "
+                "UNION ALL SELECT a.resource,g.start_ts FROM app_sources a JOIN game_runs g "
+                "USING(device,source_id) WHERE a.device=? AND a.resource IS NOT NULL) "
+                "GROUP BY resource_class ORDER BY MAX(start_ts) DESC LIMIT ?", (self.local.id, MAX_ICONS)
             )]
 
     def save_device(self, status: dict, token_hash: str | None = None, *, hub: str | None = None) -> None:

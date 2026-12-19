@@ -24,7 +24,7 @@ final class HubDatabase extends SQLiteOpenHelper {
     private static final Pattern PIXELS = Pattern.compile("[A-Za-z0-9+/]{" + ICON_ENCODED_SIZE + "}");
 
     HubDatabase(Context context) {
-        super(context, "timetrace-lan.db", null, 2);
+        super(context, "timetrace-lan.db", null, 3);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -36,14 +36,39 @@ final class HubDatabase extends SQLiteOpenHelper {
                 + "PRIMARY KEY (device, kind, id))");
         db.execSQL("CREATE INDEX history_by_end ON history(device, kind, end_ts)");
         createIconTable(db);
+        createRelay(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int previous, int next) {
-        if (previous == 1 && next == 2) {
-            createIconTable(db);
-        } else {
-            throw new IllegalStateException("Unsupported TimeTrace database version " + next);
+        if (previous < 2) createIconTable(db);
+        if (previous < 3) createRelay(db);
+    }
+
+    private void createRelay(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE relay (revision INTEGER PRIMARY KEY, owner TEXT NOT NULL, "
+                + "stream TEXT NOT NULL, cursor INTEGER NOT NULL, packet TEXT NOT NULL, "
+                + "UNIQUE(owner,stream,cursor))");
+    }
+
+    JSONObject metadataCursors(String owner) throws JSONException {
+        JSONObject known = new JSONObject();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT stream,MAX(cursor) FROM relay WHERE owner=? GROUP BY stream", new String[]{owner})) {
+            while (rows.moveToNext()) known.put(owner+"/"+rows.getString(0), rows.getLong(1));
         }
+        return known;
+    }
+
+    void savePacket(String owner, JSONObject packet) throws JSONException {
+        CategoryRelay.validate(owner, packet);
+        getWritableDatabase().execSQL("INSERT OR IGNORE INTO relay(owner,stream,cursor,packet) VALUES(?,?,?,?)",
+                new Object[]{owner, packet.getString("stream"), packet.getLong("cursor"), packet.toString()});
+    }
+
+    Cursor packets(String recipient) {
+        return getReadableDatabase().rawQuery(
+                "SELECT owner,stream,cursor,packet FROM relay WHERE owner<>? ORDER BY revision",
+                new String[]{recipient});
     }
 
     private void createIconTable(SQLiteDatabase db) {

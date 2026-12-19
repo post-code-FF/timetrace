@@ -153,3 +153,72 @@ def test_manual_game_matches_desktop_executable(tmp_path, monkeypatch):
         sid = core.dispatch(dict(id=1,v=1,method="catalog",params={}))["result"]["apps"][0]["id"]
         core.dispatch(dict(id=2,v=1,method="edit",params=dict(entity=sid,field="category",value="games")))
         assert match_process("/opt/rally64", [], None, core.candidates()) == sid
+
+
+def test_portproton_launcher_resolves_real_window_and_process(tmp_path, monkeypatch):
+    folder = tmp_path / "The Last of Us Part I"
+    folder.mkdir()
+    icon = tmp_path / "Game Icon.png"
+    Image.new("RGB", (64, 64), "red").save(icon)
+    for name in ("launcher.exe", "tlou-i.exe", "tlou-i-l.exe", "crs-handler.exe", "unins000.exe"):
+        (folder/name).touch()
+    (tmp_path/"tlou.desktop").write_text(
+        f'[Desktop Entry]\nName=The Last Of Us Part I\nCategories=Game\nIcon={icon}\n'
+        f'Exec=env "/path/PortProton/start.sh" "{folder}/launcher.exe"\n')
+    monkeypatch.setattr(app_names, "_default", app_names.AppNameResolver([], [tmp_path]))
+    with Core(tmp_path/"data.db", headless=True) as core:
+        core.store.open_app_interval("tlou-i.exe", "Одни из нас™: Часть I", 10)
+        core.store.close_open_app_interval(120)
+        candidates = core.candidates()
+        game = match_process("wine64-preloader", [r"H:\The Last of Us Part I\tlou-i.exe"], None, candidates)
+        assert game
+        for helper in ("launcher.exe", "crs-handler.exe", "unins000.exe"):
+            assert helper not in candidates
+        assert candidates["tlou-i-l.exe"] == game
+        core.games.observe(50, [ProcessObservation(3, 10, game)], True)
+        core.games.observe(190, [], True)
+        def read(method, **params):
+            return core.dispatch(dict(id=1,v=1,method=method,params=params))["result"]
+        row, = read("summary", view="list", startMs=0, endMs=500, tz="UTC",
+                    preset="all", gameMode="runtime", category="games")["apps"]
+        assert (row["label"], row["lifetimeMs"]) == ("The Last Of Us Part I", 140)
+        assert read("catalog", icon=row["sourceId"])["dataUrl"].startswith("data:image/png;base64,")
+
+
+def test_steam_nested_binary_and_ambiguous_names(tmp_path, monkeypatch):
+    library = tmp_path / "steamapps"
+    for number in (101, 102):
+        binary = library / f"common/Game {number}/Binaries/Win64"
+        binary.mkdir(parents=True)
+        for name in ("shared.exe", f"Race{number}-Win64-Shipping.exe"):
+            (binary/name).touch()
+        (library/f"appmanifest_{number}.acf").write_text(f'"name" "Race {number}"\n"installdir" "Game {number}"')
+    resolver = app_names.AppNameResolver([tmp_path], [])
+    monkeypatch.setattr(app_names, "_default", resolver)
+    assert resolver.display_name("Race101-Win64-Shipping.exe") == "Race 101"
+    assert resolver.icon_name("race101-win64-shipping.exe") == "steam_icon_101"
+    assert not resolver.is_game("shared.exe")
+    assert resolver.is_game("steam_app_101")
+
+
+def test_portproton_without_categories_and_ambiguous_launcher(tmp_path):
+    for title in ("Racing", "Tennis"):
+        folder = tmp_path/title
+        folder.mkdir()
+        (folder/"launcher.exe").touch()
+        (folder/"game.exe").touch()
+        (folder/f"{title}.exe").touch()
+        (tmp_path/f"{title}.desktop").write_text(
+            f'[Desktop Entry]\nName={title}\nExec=portproton "{folder}/launcher.exe"\nIcon={title}\n')
+    resolver = app_names.AppNameResolver([], [tmp_path])
+    assert not resolver.is_game("game.exe")
+    assert resolver.is_game("tennis.exe")
+    assert resolver.display_name("tennis.exe") == "Tennis"
+    assert resolver.icon_name("racing.exe") == "Racing"
+
+
+def test_steam_software_not_mistaken_for_game(tmp_path):
+    library = tmp_path/"steamapps"
+    library.mkdir()
+    (library/"appmanifest_431960.acf").write_text('"name" "Wallpaper Engine"')
+    assert not app_names.AppNameResolver([tmp_path], []).is_game("steam_app_431960")

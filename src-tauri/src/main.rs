@@ -80,7 +80,8 @@ fn worker() -> std::io::Result<Command> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let has = |flag: &str| std::env::args_os().any(|arg| arg == flag);
     if has("--version") {
-        println!("TimeTrace {}", env!("CARGO_PKG_VERSION"));
+        let version = option_env!("TIMETRACE_PREVIEW_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        println!("TimeTrace {version}");
         return Ok(());
     }
     let probe = has("--check-webview");
