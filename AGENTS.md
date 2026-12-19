@@ -2,6 +2,7 @@
 
 Для каждого релиза macOS сохраняй оформление DMG из версии 1.0.0. В Finder должны быть видны логотип, стрелка, подсказка «Перетащите TimeTrace в папку „Программы“», значок приложения слева и ссылка на `/Applications` справа.
 
+- В каждом релизе macOS оставляй в строке меню (трее) простой монохромный будильник из версии 0.1.10. В `src-tauri/src/window.rs` используй `icon_templated` с `src-tauri/icons/macos-tray.png` (44×44, прозрачный фон, исходник `src/timetrace/assets/macos-tray.svg`). Цветную иконку окна или приложения в трей macOS не подставляй.
 - Для приложения и значка диска используй готовый `packaging/desktop/TimeTrace.icns` из релиза macOS 1.0.0. Сохраняй прозрачные отступы и скругление. Не пересобирай значок из `src/timetrace/assets/macos-icon.png`, иначе в macOS снова появится белая рамка.
 - Для полной сборки запускай `Desktop release builds` с платформой `macos-15` или `bash packaging/desktop/macos.sh` после сборки интерфейса и Tauri. Установи зависимости командой `python -m pip install -e ".[dev]" pyinstaller tzdata`.
 - Для повторной упаковки уже подписанного приложения используй `python packaging/desktop/build_dmg.py /путь/к/TimeTrace.app dist`. Исходный фон для обычных и Retina-экранов хранится в `packaging/desktop/macos-background.tiff`. Размер окна и позиции значков заданы в `build_dmg.py`.
