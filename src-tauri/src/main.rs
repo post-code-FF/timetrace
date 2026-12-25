@@ -117,7 +117,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
                 ("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"),
                 ("JSC_useJIT", "false"),
-                ("__EGL_VENDOR_LIBRARY_FILENAMES", ""),
             ] {
                 if std::env::var_os(key).is_none() {
                     std::env::set_var(key, value);

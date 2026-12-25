@@ -12,7 +12,7 @@ npm --prefix web ci
 npm --prefix web run build
 cargo build --manifest-path src-tauri/Cargo.toml --release --locked
 python3 -m pip download --only-binary=:all: --no-deps --python-version 3.14 \
-    -d "$d/wheels" cryptography==51.0.1 psutil==7.2.2 Pillow==13.0.0 jeepney==0.9.0
+    -d "$d/wheels" cryptography==51.0.1 psutil==7.2.2 Pillow==13.0.0 jeepney==0.9.0 tzdata==2026.6
 container=(docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/packaging/desktop:/scripts:ro")
 "${container[@]}" -v "$PWD/src:/source:ro" -v "$d/wheels:/wheels:ro" -v "$d/core:/out" \
     timetrace-build-glibc-2.35 bash /scripts/core.sh
