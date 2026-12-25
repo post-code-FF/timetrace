@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from .statistics.intervals import identify, owner, raw_sources
 from .sync.storage import platform_name
-from .app_names import display_name, installed_games, is_game
+from .app_names import installed_games, is_game
 from .desktop_entries import find_entry, game_executable
 
 CATEGORIES = {
@@ -51,6 +51,45 @@ def register(conn, device, resource, label, category=None):
     return key
 
 
+def remember_local(conn, device, resource, *, ran=False):
+    """Keep the last resolved identity even after a manifest or shortcut disappears."""
+    from .sync.storage import SyncStore
+    from .tracking.proton import is_wrapper
+    if is_wrapper(resource):
+        return
+    key = identify(device, resource)
+    existing = conn.execute("SELECT label,auto_category FROM app_sources WHERE source_id=?",
+                            (key,)).fetchone()
+    target = installed_games().get(resource.casefold())
+    label = SyncStore.app_label(resource)
+    if existing:
+        fallback = {resource, ntpath.basename(resource), ntpath.basename(resource).removesuffix(".exe"),
+                    resource.removeprefix("macos:"), resource.replace("steam_app_", "Steam App ")}
+        if label in fallback or (resource.lower().endswith(".exe") and
+                                 label == ntpath.basename(resource)[:-4]):
+            label = existing[0]
+    category = existing[1] if existing else classify(resource)
+    if target or ran:
+        category = "games"
+    if existing != (label, category):
+        register(conn, device, resource, label, category)
+    if target:
+        # Keep grouping evidence separate from explicit merge/split decisions.
+        conn.execute("""INSERT INTO sync_settings VALUES(?,?) ON CONFLICT(key)
+                        DO UPDATE SET value=excluded.value WHERE value<>excluded.value""",
+                     ("gameAlias:" + key, target))
+
+
+def remember_history(conn, device):
+    played = {sid for sid, in conn.execute(
+        "SELECT DISTINCT source_id FROM game_runs WHERE device=?", (device,))}
+    resources = conn.execute("""SELECT DISTINCT resource_class FROM app_intervals
+        UNION SELECT resource FROM app_sources WHERE device=? AND resource IS NOT NULL""",
+        (device,)).fetchall()
+    for resource, in resources:
+        remember_local(conn, device, resource, ran=identify(device, resource) in played)
+
+
 def _fields(conn):
     result = defaultdict(dict)
     for entity, field, value in conn.execute("SELECT entity,field,value FROM assignments"):
@@ -78,6 +117,7 @@ def project(conn, meta):
     possible = defaultdict(list)
     me = owner(conn)
     aliases = installed_games()
+    saved = dict(conn.execute("SELECT substr(key,11),value FROM sync_settings WHERE key GLOB 'gameAlias:*'"))
     # Older peers send run intervals without the optional gameInfo stream.
     remote_games = set(conn.execute(
         "SELECT DISTINCT device,source_id FROM game_runs WHERE device<>?", (me,)))
@@ -99,9 +139,10 @@ def project(conn, meta):
                 and re.fullmatch(r"steam_app_[0-9]+", resource)):
             possible["steam", resource].append(sid)
         elif sid not in members and sid not in separated and row["device"] == me:
-            game = aliases.get(resource.casefold())
+            game = aliases.get(resource.casefold()) or saved.get(sid)
             if game:
-                possible["game-"+me, game].append(sid)
+                namespace = "steam" if re.fullmatch(r"steam_app_[0-9]+", game) else "game-"+me
+                possible[namespace, game].append(sid)
     for (namespace, name), ids in possible.items():
         if len(ids) > 1 and not any(len({fields[s][k] for s in ids if k in fields[s]}) > 1
                                     for k in ("label", "category")):
@@ -165,7 +206,7 @@ def game_candidates(conn, *, observed=None):
             if observed is not None:
                 if sid not in observed:
                     continue
-                register(conn, me, resource, display_name(resource), "games")
+                remember_local(conn, me, resource, ran=True)
         for alias in aliases:
             result[alias] = sid
     return result

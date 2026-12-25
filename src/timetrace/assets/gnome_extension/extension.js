@@ -60,6 +60,7 @@ export default class TimeTraceBridge extends Extension {
             mono: Math.floor(GLib.get_monotonic_time() / 1000),
             available, locked: Boolean(locked), idle_ms: this._idleMonitor.get_idletime(),
             fullscreen: Boolean(win?.is_fullscreen() && !win.minimized),
+            pid: available ? (win?.get_pid?.() || 0) : 0,
             app_id: available ? appId.slice(0, 1024) : '', title: (win?.get_title() || '').slice(0, 4096),
         };
         this._events.push(event);

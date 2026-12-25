@@ -36,7 +36,8 @@ def day_bounds_ts(day: date, tz: tzinfo) -> tuple[int, int]:
 
 
 class Store:
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, on_app=None) -> None:
+        self._on_app = on_app
         db_path = Path(db_path)
         migrate(db_path)
         self._conn = sqlite3.connect(db_path)
@@ -93,6 +94,10 @@ class Store:
         return PresenceInterval(*row) if row else None
 
     def open_app_interval(self, resource_class: str, window_title: str | None, start_ts: int) -> int:
+        from .catalog import remember_local
+        remember_local(self._conn, self.device, resource_class)
+        if self._on_app:
+            self._on_app(resource_class)
         cur = self._conn.execute(
             "INSERT INTO app_intervals (resource_class, window_title, start_ts, end_ts) "
             "VALUES (?, ?, ?, NULL)",

@@ -92,9 +92,10 @@ def _refresh_public_apps(conn, relay):
 def _stream(conn, hub, device, kind, after, local, relay):
     if kind == "sources":
         if local:
+            saved = SyncStore.saved_labels(conn, device)
             for seq, resource in conn.execute("SELECT id,resource_class FROM app_intervals "
                     "WHERE id>? AND end_ts IS NOT NULL ORDER BY id LIMIT 256", (after,)):
-                yield seq, [seq,identify(device,resource),SyncStore.app_label(resource)]
+                yield seq, [seq,identify(device,resource),saved.get(resource) or SyncStore.app_label(resource)]
         else:
             for seq, sid, label in conn.execute(
                     "SELECT i.id,i.source_id,a.label FROM interval_sources i JOIN app_sources a "

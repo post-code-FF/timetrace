@@ -7,6 +7,8 @@ import threading
 import time
 from pathlib import Path
 
+from .game_processes import focused_game
+
 log = logging.getLogger(__name__)
 
 
@@ -38,7 +40,7 @@ class HyprlandReader:
         # Hyprland's numeric enum: 1 is maximized, 2 is fullscreen. Preserve
         # boolean replies without treating maximization as an idle inhibitor.
         fullscreen = mode is True or (type(mode) is int and mode == 2)
-        return (window.get("class") or "", window.get("title") or None,
+        return (focused_game(window.get("class") or "", window.get("pid")), window.get("title") or None,
                 fullscreen)
 
 
@@ -52,7 +54,7 @@ class NiriReader:
             raise ValueError("niri did not return a focused-window snapshot")
         window = reply["Ok"]["FocusedWindow"] or {}
         # The niri Window IPC schema does not expose fullscreen state.
-        return window.get("app_id") or "", window.get("title") or None, False
+        return focused_game(window.get("app_id") or "", window.get("pid")), window.get("title") or None, False
 
 
 def compositor_reader(env=None):

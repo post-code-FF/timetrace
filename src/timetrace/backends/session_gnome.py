@@ -147,7 +147,9 @@ class GnomeSessionBackend:
         state = (blocked, idle)
         # Queue focus first; coordinator's gate handles blocked transitions.
         if self._window:
-            self._window(e["app_id"] if not blocked else "", e["title"] or None, e["ts"])
+            from .game_processes import focused_game
+            resource = "" if blocked else focused_game(e["app_id"], e.get("pid"))
+            self._window(resource, e["title"] or None, e["ts"])
         if self._fullscreen:
             self._fullscreen(not blocked and e.get("fullscreen", False), e["ts"])
         if state != self._last_state and self._presence:

@@ -14,6 +14,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from timetrace.tracking.proton import is_wrapper
 from timetrace.game_files import installation_binaries, wine_binaries, wine_paths
 from timetrace.desktop_entries import application_dirs, entries, find_entry, game_executable
 
@@ -265,7 +266,7 @@ class AppNameResolver:
                 if not binaries:
                     continue
                 if is_game:
-                    if wmclass := entry.get("StartupWMClass"):
+                    if (wmclass := entry.get("StartupWMClass")) and not is_wrapper(wmclass):
                         binaries.append(wmclass.casefold())
                     self._wine_entries.setdefault(path, (binaries, name, icon))
                 else:

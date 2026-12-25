@@ -66,6 +66,12 @@ class RealX11Client:
         resource_class = wm_class[1] if wm_class else "unknown"
         wm_name = window.get_wm_name()
         title = wm_name if isinstance(wm_name, str) else None
+        from timetrace.tracking.proton import is_wrapper
+        if is_wrapper(resource_class):
+            from .game_processes import focused_game
+            pid = window.get_full_property(self._net_wm_pid, 0)
+            if pid is not None and len(pid.value):
+                resource_class = focused_game(resource_class, int(pid.value[0]))
         return resource_class, title
 
     def _input_focus_window(self):

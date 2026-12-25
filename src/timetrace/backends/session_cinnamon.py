@@ -16,6 +16,7 @@ SNAPSHOT_SCRIPT = """(() => {
         ? Main.screensaverController.locked
         : global.settings.get_boolean('session-locked-state');
     return {app_id: w ? ((app && app.get_id()) || w.get_wm_class() || '') : '',
+            pid: w && w.get_pid ? w.get_pid() : 0,
             title: w ? (w.get_title() || '') : '',
             fullscreen: !!(w && w.is_fullscreen()),
             idle_ms: Meta.IdleMonitor.get_core().get_idletime(), locked: !!locked};
@@ -71,7 +72,9 @@ class CinnamonSessionBackend:
         blocked = snapshot["locked"]
         idle = not blocked and snapshot["idle_ms"] >= self._threshold
         if self._window:
-            self._window(snapshot["app_id"] if not blocked else "", (snapshot["title"] or None) if not blocked else None, ts)
+            from .game_processes import focused_game
+            resource = "" if blocked else focused_game(snapshot["app_id"], snapshot.get("pid"))
+            self._window(resource, (snapshot["title"] or None) if not blocked else None, ts)
         if self._fullscreen:
             self._fullscreen(not blocked and snapshot["fullscreen"], ts)
         if self._presence:

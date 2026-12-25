@@ -40,6 +40,50 @@ def match_process(exe, args, steam_id, games):
     return direct
 
 
+def _steam_id(process):
+    env = process.environ()
+    app = env.get("SteamAppId") or env.get("SteamGameId")
+    if app and len(app) <= 20 and app.isdecimal() and int(app) > 0xFFFFFFFF:
+        return str(int(app) >> 32)
+    return app
+
+
+def _process_game(exe, args, name, steam_id, games):
+    result = match_process(exe, args, steam_id, games)
+    # Wine may expose the Windows binary as comm and a Unix loader as exe.
+    if not result and name.casefold().endswith(".exe") and ntpath.basename(exe).casefold().startswith("wine"):
+        return match_process(name, [], steam_id, games)
+    return result
+
+
+def focused_game(resource, pid):
+    """Use the window owner to distinguish games even when several run at once."""
+    from timetrace.tracking.proton import is_wrapper
+    if not is_wrapper(resource) or type(pid) is not int or pid <= 0:
+        return resource
+    from timetrace.app_names import installed_games
+    try:
+        process = psutil.Process(pid)
+        if process.uids().real != os.getuid():
+            return resource
+        name = process.name()
+        exe = process.exe() or name
+        args = process.cmdline() if ntpath.basename(exe).casefold().startswith("wine") else []
+        try:
+            steam_id = _steam_id(process)
+        except (psutil.AccessDenied, NotImplementedError):
+            steam_id = None
+        games = installed_games()
+        # A portable Wine app may have no shortcut. Keep its executable identity
+        # without classifying an unknown program as a game or exposing its path.
+        if ntpath.basename(exe).casefold().startswith("wine") and name.casefold().endswith(".exe"):
+            binary = ntpath.basename(name).casefold()
+            games.setdefault(binary, binary)
+        return _process_game(exe, args, name, steam_id, games) or resource
+    except (OSError, psutil.Error, ValueError, OverflowError):
+        return resource
+
+
 def snapshot(games):
     if not games:
         return [], True
@@ -65,16 +109,10 @@ def snapshot(games):
             steam_id = None
             if steam:
                 try:
-                    env = process.environ()
-                    steam_id = env.get("SteamAppId") or env.get("SteamGameId")
-                    if steam_id and len(steam_id) <= 20 and steam_id.isdecimal() and int(steam_id) > 0xFFFFFFFF:
-                        steam_id = str(int(steam_id) >> 32)
+                    steam_id = _steam_id(process)
                 except (psutil.AccessDenied, NotImplementedError):
                     complete = False
-            source = match_process(exe, args, steam_id, games)
-            # Wine may expose the Windows binary as comm and a Unix loader as exe.
-            if not source and name.casefold().endswith(".exe") and ntpath.basename(exe).startswith("wine"):
-                source = match_process(name, [], steam_id, games)
+            source = _process_game(exe, args, name, steam_id, games)
             if source:
                 result.append(ProcessObservation(process.pid, int(process.create_time()*1000), source))
         except psutil.NoSuchProcess:

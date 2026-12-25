@@ -117,9 +117,15 @@ class Core:
     def __init__(self, path, *, headless=False):
         self.path = Path(path)
         self.headless = headless
-        self.store = Store(path)
+        self._seen_icons = set()
+        self._icon_worker = ThreadPoolExecutor(1, thread_name_prefix="app-icons")
+        self.store = Store(path, on_app=self.capture_icon)
         self.store._conn.execute("PRAGMA journal_mode=WAL")
         self.replica = SyncStore(self.path)
+        with self.store.transaction():
+            from .tracking.proton import repair_history
+            catalog.remember_history(self.store._conn, self.store.device)
+            repair_history(self.store._conn, self.store.device)
         if not headless:
             self.import_preferences()
         self.sync = None if headless else DesktopSync(self.replica)
@@ -127,8 +133,7 @@ class Core:
         self.updater = Updater(self.replica, self.closed)
         self.update_hours = settings(self.store._conn)["updateHours"]
         self.owner = threading.get_ident()
-        self.games = GameTracker(self.store, confirm=lambda ids:
-            catalog.game_candidates(self.store._conn, observed=ids).values())
+        self.games = GameTracker(self.store, confirm=self.confirm_games)
         self.zone = None
         self.icon_offset = 0
         backends = (dict(idle_backend=NullIdleBackend(), window_backend=NullActiveWindowBackend())
@@ -171,6 +176,7 @@ class Core:
         finally:
             if self.sync:
                 self.sync.close()
+            self._icon_worker.shutdown()
             self.store.close()
 
     def reader(self):
@@ -182,6 +188,22 @@ class Core:
     def candidates(self):
         with self.reader() as conn:
             return catalog.game_candidates(conn)
+
+    def confirm_games(self, observed):
+        conn = self.store._conn
+        known = set(catalog.game_candidates(conn, observed=observed).values())
+        for sid in observed & known:
+            row = conn.execute("SELECT resource FROM app_sources WHERE source_id=? AND device=?",
+                               (sid, self.store.device)).fetchone()
+            if row and row[0]:
+                self.capture_icon(row[0])
+        return known
+
+    def capture_icon(self, resource):
+        # A first launch can end before the periodic icon scan reaches it.
+        if resource not in self._seen_icons:
+            self._seen_icons.add(resource)
+            self._icon_worker.submit(service_icons.capture, self.replica, resource)
 
     def collect_icons(self):
         self.icon_offset = service_icons.collect(self.replica, self.icon_offset)
@@ -230,7 +252,7 @@ class Core:
             png = b""
             if item and item["device"] == self.store.device and item["resource"]:
                 png = icon_png(item["resource"])
-            elif item:
+            if item and not png:
                 png = service_icons.remote_png(conn, item["device"], sid, item["label"])
             return dict(dataUrl="data:image/png;base64,"+base64.b64encode(png).decode() if png else None)
         if method in ("app", "sessions"):
@@ -427,7 +449,7 @@ def run_service(reader, writer, *, path=None, headless=False):
                 if not headless and rebuilding:
                     send(dict(event="progress", revision=revision))
                 if not headless and revision % 5 == 0:
-                    if (icons is None or icons.done()) and core.hub() != core.store.device:
+                    if icons is None or icons.done():
                         if icons and icons.exception():
                             logging.warning("Не удалось обновить значки")
                         icons = pool.submit(core.collect_icons)

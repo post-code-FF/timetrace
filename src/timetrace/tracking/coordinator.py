@@ -9,6 +9,7 @@ from timetrace.backends.idle_base import IdleBackend, NullIdleBackend
 from timetrace.backends.sleep_monitor import NullSleepMonitor, SleepBackend
 from timetrace.backends.window_base import ActiveWindowBackend, NullActiveWindowBackend
 from timetrace.db import Store
+from .proton import is_wrapper, matching_game
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +141,16 @@ class TrackingCoordinator:
         if kind == "games":
             if self._games and not self._sleeping and event[3] >= self._awake_since:
                 self._games.observe(event[4], event[1], event[2])
+                # Focus can precede the first process sample by up to five seconds.
+                if self._current_window and is_wrapper(self._current_window[0]):
+                    resource, title = self._current_window
+                    if game := self._game_window(resource, title):
+                        self._current_window = (game, title)
+                        if self._open_app_resource_class == resource:
+                            self._store._conn.execute(
+                                "UPDATE app_intervals SET resource_class=? WHERE end_ts IS NULL "
+                                "AND resource_class=?", (game, resource))
+                            self._open_app_resource_class = game
                 if self._idle:
                     self._refresh_presence(event[4])
         elif kind == "idle":
@@ -212,7 +223,13 @@ class TrackingCoordinator:
             self._store.open_app_interval(resource_class, title, ts)
             self._open_app_resource_class = resource_class
 
+    def _game_window(self, resource, title):
+        if self._games and is_wrapper(resource):
+            return matching_game(self._store._conn, self._store.device, title, self._games.previous)
+        return None
+
     def _on_window_changed(self, resource_class: str, title: str | None, ts: int) -> None:
+        resource_class = self._game_window(resource_class, title) or resource_class
         previous_app = self._current_window[0] if self._current_window else ""
         self._current_window = (resource_class, title) if resource_class else None
         if previous_app != resource_class:

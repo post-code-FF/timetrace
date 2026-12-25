@@ -107,7 +107,8 @@ class KWinScriptActiveWindowBackend:
     def start(self, on_window_changed: Callable[[str, str | None, int], None]) -> None:
         def on_report(resource_class: str, title: str, pid: int, fullscreen: bool = False) -> None:
             ts = int(time.time() * 1000)
-            on_window_changed(resource_class, title or None, ts)
+            from .game_processes import focused_game
+            on_window_changed(focused_game(resource_class, pid), title or None, ts)
             if self._on_fullscreen:
                 self._on_fullscreen(fullscreen, ts)
 

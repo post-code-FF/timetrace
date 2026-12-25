@@ -187,6 +187,11 @@ class SyncStore:
         with self._connect() as conn:
             self._save_icons(conn, self.local.id, icon_catalog(catalog))
 
+    @staticmethod
+    def saved_labels(conn, device):
+        return dict(conn.execute("SELECT resource,label FROM app_sources WHERE device=? "
+                                 "AND resource IS NOT NULL", (device,)))
+
     def recent_apps(self) -> list[str]:
         with self._connect() as conn:
             return [row[0] for row in conn.execute(
@@ -247,8 +252,10 @@ class SyncStore:
                 f"SELECT id, start_ts, {end_column}, {label_column} FROM {table} "
                 f"WHERE {selection} ORDER BY id LIMIT ?", args,
             ).fetchall()
-        if kind == "a":
-            return [[row_id, start, end, self.app_label(label)] for row_id, start, end, label in rows]
+            if kind == "a" and rows:
+                saved = self.saved_labels(conn, self.local.id)
+                return [[row_id, start, end, saved.get(label) or self.app_label(label)]
+                        for row_id, start, end, label in rows]
         return [list(row) for row in rows]
 
     @staticmethod

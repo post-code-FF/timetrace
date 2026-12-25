@@ -47,6 +47,23 @@ jobs:
         run: |
           python -m pytest -q tests/test_migrations.py tests/test_macos.py
           bash packaging/desktop/macos.sh
+      - name: Preview the packaged disk image in Finder
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/TimeTrace"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -noautoopen -mountpoint "$mount" dist/TimeTrace-*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          open -a Finder "$mount"
+          sleep 5
+          screencapture -x "$RUNNER_TEMP/Finder.png"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Finder-preview
+          path: ${{ runner.temp }}/Finder.png
+          if-no-files-found: error
+          retention-days: 2
       - name: Package Windows x64
         if: runner.os == 'Windows'
         shell: pwsh

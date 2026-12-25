@@ -133,3 +133,43 @@ def test_kde_legacy_script_api_is_used_when_modern_object_is_absent(monkeypatch)
     loader = QtKWinScriptLoader(bus=bus)
     loader.load_and_start("script.js")
     assert calls[-1] == ("org.kde.KWin", "/4", "org.kde.kwin.Scripting", "run")
+
+
+def test_proton_pid_resolves_wine_binary_before_monitor_sample(monkeypatch, tmp_path):
+    import os
+    from types import SimpleNamespace
+    import psutil
+    from timetrace import app_names
+    (tmp_path/"rally.desktop").write_text(
+        "[Desktop Entry]\nName=Rally\nExec=wine /games/rally.exe\nCategories=Game;\n")
+    monkeypatch.setattr(app_names, "_default", app_names.AppNameResolver([], [tmp_path]))
+    service, loader = FakeDBusService(), FakeScriptLoader()
+    backend = KWinScriptActiveWindowBackend(service, loader)
+    events = []
+    backend.start(lambda rc, title, ts: events.append(rc))
+    process = SimpleNamespace(uids=lambda: SimpleNamespace(real=os.getuid()),
+                              exe=lambda: "/custom/proton/bin/wine64-preloader",
+                              name=lambda: "rally.exe", environ=lambda: {},
+                              cmdline=lambda: [r"Z:\games\rally.exe"])
+    monkeypatch.setattr(psutil, "Process", lambda pid: process)
+    service.on_report("steam_proton", "Локализованное название", 80)
+    service.on_report("PortProton", "Settings", 80)
+    process.name = lambda: "conhost.exe"
+    process.cmdline = lambda: ["conhost.exe"]
+    service.on_report("steam_proton", "launcher.exe", 80)
+    assert events == ["rally.exe", "PortProton", "steam_proton"]
+
+
+def test_unlisted_wine_binary_keeps_executable_identity(monkeypatch):
+    import os
+    from types import SimpleNamespace
+    import psutil
+    from timetrace.backends.game_processes import focused_game
+    process = SimpleNamespace(uids=lambda: SimpleNamespace(real=os.getuid()),
+                              exe=lambda: "/custom/proton/bin/wine64",
+                              name=lambda: "test-race.exe", environ=lambda: {},
+                              cmdline=lambda: [r"Z:\games\test-race.exe"])
+    monkeypatch.setattr(psutil, "Process", lambda pid: process)
+    assert focused_game("steam_proton", 42) == "test-race.exe"
+    assert focused_game("wmclass:steam_proton", 42) == "test-race.exe"
+    assert focused_game("proton-mail", 42) == "proton-mail"
